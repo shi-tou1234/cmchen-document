@@ -78,6 +78,7 @@ module.exports = `(async () => {
   // 真去 window.close() 的话窗口会被直接销毁、主进程的 close 事件都不触发（Electron 的行为），
   // 探针也就没法再断言任何东西——所以这里直接调握手入口，再看磁盘。
   push('preload 暴露了关窗握手', typeof pdfBridge.onWillClose === 'function' && typeof pdfBridge.closeReady === 'function');
+  scrollToPage(2, true);
   await App.handleWillClose();
   const r = App._lastCloseFlush || {};
   push('握手回报「存好了」', r.ok === true, JSON.stringify(r));

@@ -62,6 +62,8 @@ try {
   assert.ok(exists, '关窗后应该写出标注文件：' + annoFile + (probeErr ? '（探针：' + probeErr.slice(0, 160) + '）' : ''));
   const data = JSON.parse(fs.readFileSync(annoFile, 'utf8'));
   const shapes = (data.pages || []).flatMap((p) => p.shapes || []);
+  const library = JSON.parse(fs.readFileSync(path.join(tmp, 'library.json'), 'utf8'));
+  assert.equal(library.items.find((item) => item.key === 'c1').page, 2, '关窗前最后一次翻页必须落盘');
   const hit = shapes.find((s) => s.id === 'close-1');
   assert.ok(hit, '关窗前刚加的那条标注必须落盘，实际：' + JSON.stringify(shapes.map((s) => s.id)));
   assert.strictEqual(hit.text, '关窗前最后一条', '标注文字要原样保存');

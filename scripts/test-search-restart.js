@@ -96,6 +96,17 @@ async function main() {
       JSON.stringify((hits && hits.results) || []).slice(0, 200));
     ok('这期间有且只有新文件的 change 广播', changes.length >= 1 && changes.every((c) => path.resolve(c.path) === path.resolve(newTxt)),
       JSON.stringify(changes).slice(0, 240));
+
+    changes.length = 0;
+    svc.scheduleIndex(oldTxt);
+    ok('清空前还有待建任务', svc.pendingCount() === 1);
+    await svc.clear();
+    await sleep(900);
+    ok('清空后旧队列不会重建索引', (await svc.stats()).indexed === 0 && changes.length === 0);
+    const idleAfterClear = waitIdle(15000);
+    svc.scheduleIndex(newTxt);
+    await idleAfterClear;
+    ok('清空后新任务仍能写入索引', (await svc.stats()).indexed === 1);
   } finally {
     svc.off('change', onChange);
     svc.stop();

@@ -44,6 +44,7 @@ window.LibraryUI = (function () {
   let emptyArmed = false, emptyTimer = null;
   let deleteArmed = 0;
   let ftTimer = null;
+  let ftRequestId = 0;
   let ftIndexTimer = null;      // 增量索引广播的合并计时器（建索引很密集，别每个文件刷一次界面）
   let ftIndexPending = 0;       // 上一批里还没跑完的文件数，只用来显示「索引中 +N」
   let unsubFtChanged = null;    // 索引 change / idle 的取消订阅函数（preload 返回）
@@ -978,7 +979,7 @@ window.LibraryUI = (function () {
     const show = !!q && !isTrash();
     el.ft.hidden = !show;
     if (!show) return;
-    if (state.ft.loading) {
+    if (state.ft.query !== q || state.ft.loading) {
       el.ft.innerHTML = '<div class="lib-ft-head"><span class="lib-ft-title">全文检索：“' + esc(q) + '”</span><span class="ld-hint">搜索索引中…</span></div>';
       return;
     }
@@ -987,7 +988,6 @@ window.LibraryUI = (function () {
         '<div class="sb-empty">' + esc(state.ft.error) + '</div>';
       return;
     }
-    if (state.ft.query !== q) return; // 旧请求结果，等新结果
     const list = state.ft.results || [];
     if (!list.length) {
       const st = state.ft.stats || {};
@@ -1017,6 +1017,7 @@ window.LibraryUI = (function () {
         const kind = r.type || 'fulltext';
         const label = r.label || (kind === 'note' ? '笔记' : kind === 'annotation' ? '批注' : kind === 'item' ? '条目' : '全文');
         return '<button class="lib-ft-row" data-ft-key="' + esc(r.key) + '" data-ft-page="' + (r.page || 1) + '"' +
+          ' data-ft-kind="' + esc(kind) + '"' +
           (r.noteId ? ' data-ft-note="' + esc(r.noteId) + '"' : '') + '>' +
           '<span class="lib-ft-type ' + esc(kind) + '">' + esc(label) + '</span>' +
           '<span class="lib-ft-doc">' + esc(r.title || '(无标题)') + '</span>' +
@@ -1036,10 +1037,12 @@ window.LibraryUI = (function () {
 
   function scheduleFulltext() {
     clearTimeout(ftTimer);
-    ftTimer = setTimeout(runFulltext, 320);
+    const requestId = ++ftRequestId;
+    renderFt();
+    ftTimer = setTimeout(() => runFulltext(requestId), 320);
   }
 
-  async function runFulltext() {
+  async function runFulltext(requestId) {
     if (!L() || !L().searchFull) return;
     const q = state.query.trim();
     if (!q || isTrash()) {
@@ -1051,7 +1054,7 @@ window.LibraryUI = (function () {
     renderFt();
     try {
       const r = await L().searchFull(q, { limit: FT_PAGE });
-      if (state.query.trim() !== q) return;
+      if (requestId !== ftRequestId || state.query.trim() !== q) return;
       state.ft = {
         query: q, results: (r && r.results) || [], stats: (r && r.stats) || null,
         total: (r && r.total) || ((r && r.results) || []).length,
@@ -1060,6 +1063,7 @@ window.LibraryUI = (function () {
         type: state.ft.type, show: FT_STEP,
       };
     } catch (err) {
+      if (requestId !== ftRequestId || state.query.trim() !== q) return;
       state.ft = { query: q, results: [], stats: null, loading: false, error: '检索失败：' + (err && err.message ? err.message : err), type: 'all', show: FT_STEP, total: 0, counts: {} };
     }
     renderFt();
@@ -1068,7 +1072,7 @@ window.LibraryUI = (function () {
   // 「展开更多」：先放行已载入的下一批；已载入看完而主进程还有，就按 offset 续拉一页
   async function ftMore() {
     const ft = state.ft;
-    if (ft.loading) return;
+    if (ft.loading || ft.query !== state.query.trim()) return;
     const filtered = ftFiltered();
     if (ft.show < filtered.length) {
       ft.show += FT_STEP;
@@ -1078,10 +1082,14 @@ window.LibraryUI = (function () {
     if (!L() || !L().searchFull) return;
     if ((ft.results || []).length >= (ft.total || 0)) return;
     const q = ft.query;
+    const requestId = ftRequestId;
     ft.loading = true;
     try {
       const r = await L().searchFull(q, { offset: (ft.results || []).length, limit: FT_PAGE });
-      if (state.ft.query !== q || state.query.trim() !== q) { ft.loading = false; return; }
+      if (state.ft !== ft || requestId !== ftRequestId || state.query.trim() !== q) {
+        ft.loading = false;
+        return;
+      }
       if (r && r.ok !== false) {
         ft.results = (ft.results || []).concat((r && r.results) || []);
         ft.total = (r && r.total) || ft.total;
@@ -1090,7 +1098,7 @@ window.LibraryUI = (function () {
       }
     } catch (_) { /* 续拉失败保持现状，用户可重点一次 */ }
     ft.loading = false;
-    renderFt();
+    if (state.ft === ft && requestId === ftRequestId) renderFt();
   }
 
   // ---------- 详情面板 ----------
@@ -1098,13 +1106,35 @@ window.LibraryUI = (function () {
     return state.selectedKey ? state.items.find((x) => x.key === state.selectedKey) || null : null;
   }
 
-  function openDetail(key) {
+  function openDetail(key, pane) {
+    if (pane === 'info' || pane === 'notes') {
+      detailPane = pane;
+      applyDetailPane();
+    }
     state.selectedKey = key;
     state.flash = '';
     state.detailTags = [];
     markSelection();
     renderDetail();
   }
+  function openSearchResult(row) {
+    const { ftKey, ftPage, ftNote, ftKind } = row.dataset;
+    const item = state.items.find((it) => it.key === ftKey);
+    if (ftNote && item) {
+      if (item.itemType === 'note' && !item.attachment) return openNoteEditor(ftKey, ftNote);
+      openDetail(ftKey, 'notes');
+      const note = el.ld.notes?.querySelector('[data-note-id="' + CSS.escape(ftNote) + '"]');
+      note?.scrollIntoView({ block: 'nearest' });
+      note?.querySelector('[data-note-field="html"]')?.focus({ preventScroll: true });
+      return;
+    }
+    if (ftKind === 'item' && item && !item.attachment) {
+      openDetail(ftKey, 'info');
+      return;
+    }
+    return openItem(ftKey, +ftPage || 1, { highlight: state.query.trim() });
+  }
+
   function closeDetail() {
     state.selectedKey = null;
     el.detail.hidden = true;
@@ -1181,11 +1211,12 @@ window.LibraryUI = (function () {
     if (!it || !it.attachment || !it.attachment.path) return;
     if (!window.pdfBridge || !pdfBridge.similarDocs) return;
     const key = it.key;
-    similarState = { key, items: [], busy: true, note: '读索引中…' };
+    const request = { key, items: [], busy: true, note: '读索引中…' };
+    similarState = request;
     renderSimilar(it, false);
     let r = null;
     try { r = await pdfBridge.similarDocs({ path: it.attachment.path, limit: 8 }); } catch (_) { r = null; }
-    if (similarState.key !== key) return;                 // 算完之前换了条目：丢弃结果
+    if (similarState !== request) return;
     similarState.busy = false;
     if (!r || !r.ok) {
       similarState.note = (r && r.error) || '算不出来';
@@ -1623,11 +1654,13 @@ window.LibraryUI = (function () {
     return '';
   }
 
-  async function openNoteEditor(key) {
+  async function openNoteEditor(key, noteId) {
     if (nv.open && !await nvSaveNow()) return;
     const it = state.items.find((x) => x.key === key);
     if (!it || !L()) return;
-    let note = (it.notes || [])[0] || null;
+    const notes = it.notes || [];
+    let note = noteId ? notes.find((n) => n.id === noteId) : notes[0];
+    if (noteId && !note) return;
     if (!note) {
       // 老条目 / 空笔记：没有正文就先建一条，保证打开后能直接写
       const created = await L().addNote(key, { title: '', text: '' });
@@ -2856,7 +2889,7 @@ window.LibraryUI = (function () {
     const term = bodyTermOf(q);
     if (!term) return;                       // 纯字段限定的查询没有正文词可高亮
     const it = res && res.item;
-    const target = (it && it.attachment && it.attachment.path) || '';
+    const target = res.filePath || (it && it.attachment && it.attachment.path) || '';
     const t0 = Date.now();
     while (Date.now() - t0 < 8000) {
       const s = window.App && window.App.state;
@@ -2864,7 +2897,7 @@ window.LibraryUI = (function () {
       await sleep(100);
     }
     const s = window.App && window.App.state;
-    if (!s || !s.pdfDoc) return;
+    if (!s || !s.pdfDoc || (target && s.filePath !== target)) return;
     try {
       window.App.doSearch(term);
       window.App.toast && window.App.toast('已在文档内高亮“' + term + '”');
@@ -5367,7 +5400,7 @@ window.LibraryUI = (function () {
       if (e.target.closest('[data-ft-more]')) { ftMore(); return; }
       const row = e.target.closest('[data-ft-key]');
       // v9：点全文结果 → 打开到那一页，并把搜索词在页面上高亮出来
-      if (row) openItem(row.dataset.ftKey, +row.dataset.ftPage || 1, { highlight: state.query.trim() });
+      if (row && state.ft.query === state.query.trim()) openSearchResult(row);
     });
     // v33：标注筛选条 —— 点类型 / 颜色片切换（再点一次取消），「清除筛选」复位
     if (el.annoFilter) el.annoFilter.addEventListener('click', (e) => {
@@ -5950,6 +5983,7 @@ window.LibraryUI = (function () {
       const b = e.target.closest('[data-scope]');
       if (b) {
         const t = b.dataset.scope;
+        const wasTrash = isTrash();
         resetEmptyArm();
         // v35：Ctrl / Cmd + 点击收藏集 = 多选并集；普通点击仍然只选一个
         if (t === 'coll' && (e.ctrlKey || e.metaKey)) {
@@ -5962,9 +5996,11 @@ window.LibraryUI = (function () {
           else if (cur.length === 1) state.scope = { type: 'coll', id: cur[0] };
           else state.scope = { type: 'colls', ids: cur };
           render();
+          if (wasTrash) scheduleFulltext();
           return;
         }
         state.scope = t === 'coll' ? { type: 'coll', id: b.dataset.id } : { type: t };
+        if (isTrash() !== wasTrash) scheduleFulltext();
         if (t === 'annotations') {
           // 标注本体在磁盘上，进这个视图时重新读一遍
           loadAnnos(true).then(() => render());

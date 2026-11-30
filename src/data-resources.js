@@ -32,7 +32,11 @@ function readBundle(dir, limit = MAX_BACKUP_BYTES) {
   for (const rel of listFiles(dir)) {
     const file = path.join(dir, rel);
     bytes += fs.statSync(file).size;
-    if (bytes > limit) throw new Error('托管资源超过备份上限（60 MB），备份未生成；请复制整个数据目录备份');
+    if (bytes > limit) {
+      const error = new Error('托管资源超过备份上限（60 MB），备份未生成；请复制整个数据目录备份');
+      error.code = 'BACKUP_TOO_LARGE';
+      throw error;
+    }
     out[rel] = fs.readFileSync(file).toString('base64');
   }
   return out;
@@ -171,4 +175,4 @@ function remapStore(store, sourceDir, targetDir, map) {
   return out;
 }
 
-module.exports = { FileTransaction, readBundle, installResources, remapStore, safeName };
+module.exports = { FileTransaction, listFiles, readBundle, installResources, remapStore, safeName };

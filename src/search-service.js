@@ -227,7 +227,13 @@ const ping = () => call('ping', [], 5000).catch((e) => ({ ok: false, error: e.me
 const indexFile = (p, opts) => call('indexFile', [p, opts], 0);
 const indexOne = (item, opts) => call('indexOne', [item, opts], 0);
 const indexAll = (items, opts) => call('indexAll', [items, opts], 0);
-const clear = () => call('clear', [], 0);
+function clear() {
+  gen++;
+  clearTimeout(debounceTimer);
+  debounceTimer = null;
+  queue.clear();
+  return call('clear', [], 0);
+}
 const removeForPath = (p) => call('removeForPath', [p], 0).catch(() => false);
 const moveIndex = (from, to) => call('moveIndex', [from, to], 0).catch(() => ({ ok: false }));
 

@@ -20,9 +20,11 @@ const MAX_CHARS_TOTAL = 12 * 1024 * 1024;
 let DIR = null;
 let busy = Promise.resolve();
 let running = false;
+let indexGeneration = 0;
 const entryCache = new Map(); // filePath -> { stamp, entry }
 
 function init(dataDir) {
+  indexGeneration++;
   const base = dataDir || require('os').tmpdir();
   DIR = path.join(base, 'fulltext');
   try { fs.mkdirSync(DIR, { recursive: true }); } catch (_) {}
@@ -120,7 +122,9 @@ async function extractPages(pdfPath) {
   return { pages, chars: total, numPages: doc.numPages };
 }
 
-async function indexFile(pdfPath, opts) {
+async function indexFile(pdfPath, opts, generation = indexGeneration) {
+  const canceled = { ok: false, canceled: true, error: '索引任务已取消' };
+  if (generation !== indexGeneration) return canceled;
   if (typeof pdfPath !== 'string' || !pdfPath.trim()) {
     return { ok: false, path: '', error: '条目没有附件' };
   }
@@ -135,6 +139,7 @@ async function indexFile(pdfPath, opts) {
   const started = Date.now();
   try {
     const ext = await extractPages(abs);
+    if (generation !== indexGeneration) return canceled;
     const entry = {
       version: VERSION, path: abs, size: st.size, mtimeMs: st.mtimeMs,
       indexedAt: Date.now(), numPages: ext.numPages, pages: ext.pages, chars: ext.chars,
@@ -142,6 +147,7 @@ async function indexFile(pdfPath, opts) {
     writeIndex(abs, entry);
     return { ok: true, path: abs, pages: ext.pages.length, numPages: ext.numPages, chars: ext.chars, ms: Date.now() - started };
   } catch (err) {
+    if (generation !== indexGeneration) return canceled;
     const message = String(err && err.message ? err.message : err);
     try {
       writeIndex(abs, {
@@ -167,24 +173,29 @@ function indexOne(item, opts) {
     : item;
   const p = typeof raw === 'string' ? raw.trim() : '';
   if (!p) return Promise.resolve({ ok: false, error: '条目没有附件' });
-  return enqueue(() => indexFile(p, opts));
+  const generation = indexGeneration;
+  return enqueue(() => indexFile(p, opts, generation));
 }
 
 function indexAll(items, opts) {
   const list = (items || []).filter((it) => it && !it.deletedAt && it.attachment && it.attachment.path);
+  const generation = indexGeneration;
   return enqueue(async () => {
     running = true;
     let done = 0, skipped = 0, failed = 0, chars = 0;
     const errors = [];
     try {
       for (const it of list) {
-        const r = await indexFile(it.attachment.path, { force: opts && opts.force });
+        if (generation !== indexGeneration) break;
+        const r = await indexFile(it.attachment.path, { force: opts && opts.force }, generation);
+        if (r.canceled) break;
         done++;
         if (r.ok && r.skipped) skipped++;
         else if (!r.ok) { failed++; if (errors.length < 8) errors.push({ path: it.attachment.path, error: r.error }); }
         else chars += r.chars || 0;
       }
-      return { ok: true, total: list.length, done, skipped, failed, chars, errors };
+      const canceled = generation !== indexGeneration;
+      return { ok: !canceled, canceled, total: list.length, done, skipped, failed, chars, errors };
     } finally {
       running = false;
     }
@@ -283,6 +294,7 @@ function removeForPath(pdfPath) {
 }
 
 function clear() {
+  indexGeneration++;
   let n = 0;
   try {
     for (const f of fs.readdirSync(dirPath())) {

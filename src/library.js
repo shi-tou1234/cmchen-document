@@ -966,8 +966,12 @@ function setSnapshot(key, snap) {
 // 供 set-page / 打开时定位条目
 function findItemByPath(p) {
   if (!p) return null;
-  const abs = path.resolve(p);
-  return load().items.find((x) => x.attachment && path.resolve(x.attachment.path) === abs) || null;
+  const keyOf = (filePath) => {
+    const resolved = path.resolve(filePath);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  const key = keyOf(p);
+  return load().items.find((x) => x.attachment && x.attachment.path && keyOf(x.attachment.path) === key) || null;
 }
 // ---------- 订阅源 ----------
 function addFeed(url, title) {

@@ -82,7 +82,16 @@ try {
   assert.equal(Object.keys(disk1.cards).length, 3, '磁盘上不该少卡片');
   assert.equal(disk1.cards.s2.reps, 7, 's2 的复习历史必须原样保留');
 
-  // 第二趟：把坏文件修好（含 s2），扫描完整 → 只清掉 ghost
+  // 合法 JSON 也可能有坏的标注结构，读取器和回顾扫描应一致判定。
+  fs.writeFileSync(badFile, JSON.stringify({ path: source, pages: { damaged: true } }));
+  const badStructure = probeOnce('recall-scan-invalid-structure');
+  assert.equal(badStructure.fail, 0);
+  assert.equal(badStructure.res.state.scanIncomplete, true);
+  assert.equal(badStructure.res.state.pruned, 0);
+  const diskWithBadStructure = JSON.parse(fs.readFileSync(path.join(dir, 'ud/recall.json'), 'utf8'));
+  assert.equal(diskWithBadStructure.cards.s2.reps, 7);
+
+  // 把坏文件修好（含 s2），扫描完整 → 只清掉 ghost
   fs.writeFileSync(badFile, JSON.stringify({ path: source, saved: 1, pages: [{ page: 2, shapes: [
     { id: 's2', tool: 'mark', text: 'annotation from the repaired file' },
   ] }] }));
@@ -94,7 +103,7 @@ try {
   assert.equal(st2.pruned, 1, '孤儿卡片应被清掉 1 张，实际 pruned=' + st2.pruned);
   assert.equal(st2.scanIncomplete, false, '扫描完整时不该标 incomplete');
 
-  console.log('test-recall-scan: 第一趟 ' + (r1.total || 0) + ' + 落盘 8 项、第二趟 ' + (r2.total || 0) + ' + 落盘 3 项，全部通过');
+  console.log('test-recall-scan: 截断、结构异常、修复后扫描全部通过');
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
 }

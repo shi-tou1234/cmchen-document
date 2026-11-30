@@ -456,13 +456,22 @@ function updateCurrentPage(n) {
 
 // 连续滚动时页码变化很密，去抖后再写盘，避免每次换页都落一次文件
 let pageReportTimer = null;
+let pendingPageReport = null;
+function flushPageReport() {
+  clearTimeout(pageReportTimer);
+  const report = pendingPageReport;
+  pendingPageReport = null;
+  if (report && window.pdfBridge?.reportPage) {
+    window.pdfBridge.reportPage(report.path, report.page, report.total);
+  }
+}
 function schedulePageReport() {
   clearTimeout(pageReportTimer);
+  const { filePath, currentPage, numPages } = App.state;
+  pendingPageReport = filePath ? { path: filePath, page: currentPage, total: numPages || 0 } : null;
   pageReportTimer = setTimeout(() => {
-    if (App.state.filePath && window.pdfBridge.reportPage) {
-      window.pdfBridge.reportPage(App.state.filePath, App.state.currentPage, App.state.numPages || 0);
-    }
-    saveSessionNow();   // 页码变了，会话里激活标签的进度也跟着新
+    flushPageReport();
+    saveSessionNow();
   }, 500);
 }
 
@@ -575,12 +584,17 @@ function scheduleSessionSave() {
   clearTimeout(sessionSaveTimer);
   sessionSaveTimer = setTimeout(saveSessionNow, 600);
 }
-window.addEventListener('pagehide', saveSessionNow);
+function saveReadingPositionNow() {
+  flushPageReport();
+  saveSessionNow();
+}
+window.addEventListener('pagehide', saveReadingPositionNow);
 
 // ---------- 载入 PDF ----------
 // 载入代际号：快速切标签/连续打开时，两个 loadPdf 可能交错。
 // 旧的那次 await 晚回来时会把新文档 destroy 掉再把自己设成当前文档。
 let loadSeq = 0;
+let displayedTabId = null;
 // 搜索代际号：清空/换词后，旧的异步搜索必须立刻作废，
 // 否则它会在 await 之后把结果写回已经清空的状态（幽灵高亮 + 旧结果）。
 let searchSeq = 0;
@@ -627,6 +641,7 @@ async function loadPdf(data, fileName, smoke, meta) {
     s.refDocPages = 0;
 
     // 重置
+    displayedTabId = tabId;
     s.mode = 'pdf';
     s.richPages = null;
     s.pdfDoc = pdfDoc;
@@ -756,6 +771,7 @@ function setupRichObserver() {
 function loadRichDoc(payload) {
   const s = App.state;
   const my = ++loadSeq;
+  const tabId = App.activeTabId;
   if (reflow.busy || reflow.open) reflowCancel();   // 重排只服务 PDF，切到富文档就收掉
   s.annoState = { status: 'unknown', annoPath: '', error: '' };
   s.annoBrokenNotified = false;
@@ -769,6 +785,7 @@ function loadRichDoc(payload) {
     if (App.vo) { try { App.vo.disconnect(); } catch (_) {} }
 
     const pages = Array.isArray(payload.pages) ? payload.pages : [];
+    displayedTabId = tabId;
     s.mode = 'rich';
     s.pdfDoc = null;
     s.sourceBytes = null;
@@ -829,7 +846,9 @@ function loadRichDoc(payload) {
     applyPageVisibility(s.currentPage);
     const start = Math.min(s.numPages, Math.max(1, +payload.startPage || 1));    s.startPage = start;
     // 等页面插入后再定位，scrollIntoView 才有布局可算（隐藏窗口里 rAF 不触发，用 setTimeout 兜底）
-    setTimeout(() => scrollToPage(start, true), 0);
+    setTimeout(() => {
+      if (my === loadSeq) scrollToPage(start, true);
+    }, 0);
     setStatus(`${s.fileName} · ${payload.format || '文档'} · 共 ${s.numPages} 页`);
     const hint = $('hint-bar');
     if (hint && !hint.hidden) {
@@ -860,7 +879,8 @@ function tabById(id) { return App.tabs.find((t) => t.id === id) || null; }
 function currentTab() { return tabById(App.activeTabId); }
 
 function syncActiveTab(extra) {
-  const t = currentTab();
+  // 新标签开始加载时，画面和页码仍可能属于刚离开的标签。
+  const t = tabById(displayedTabId);
   if (!t) return;
   t.page = Math.max(1, App.state.currentPage || t.page || 1);
   if (App.state.fileName) t.fileName = App.state.fileName;
@@ -961,6 +981,7 @@ function closeDocument() {
   // 标签已经没了，正文却重新出现（R-v1.6d-03）。代际一加，所有在途的加载都会在
   // 下一个 await 检查点自行退出。
   loadSeq++;
+  displayedTabId = null;
   // 关掉文档：会话一并注销，之后的在途请求不再被解析到任何路径上；
   // 凭据也一起清空，免得「已经关掉的文档」还能被当成当前文档放行保存。
   dropAnnoSession(annoRestore);
@@ -3281,7 +3302,7 @@ async function copyPageText() {
     const body = el && el.querySelector('.doc-page-body');
     const text = body ? String(body.textContent || '').replace(/\s+/g, ' ').trim() : '';
     if (!text) { toast('这一页没有可选文字'); return; }
-    await copyWithSource(text, n);
+    await copyPlainText(text);
     return;
   }
   let items = [];
@@ -3318,9 +3339,21 @@ async function copyWithSource(text, page) {
     else toast('复制失败');
   } catch (_) { toast('复制失败'); }
 }
+
+// 纯复制：只把选中的原文放进剪贴板，不加引号、不加出处/页码。
+async function copyPlainText(text) {
+  const body = String(text == null ? '' : text).trim();
+  if (!body) { toast('没有可复制的文字'); return; }
+  try {
+    const r = await window.pdfBridge.copyText(body);
+    if (r && r.ok) toast('已复制');
+    else toast('复制失败');
+  } catch (_) { toast('复制失败'); }
+}
 App.sourceLine = sourceLine;
 App.quoteText = quoteText;
 App.copyWithSource = copyWithSource;
+App.copyPlainText = copyPlainText;
 
 // 富文档「摘录」：没有 PDF 标注层，写进文献库的阅读笔记；没挂条目就只复制。
 App.quoteSelection = async function (text, page) {
@@ -3821,6 +3854,7 @@ async function handleWillClose() {
       else if (r.note) App._lastCloseFlushNote = r.note;
     } catch (e) { ok = false; error = '标注保存出错：' + (e && e.message ? e.message : e); }
   }
+  saveReadingPositionNow();
   if (window.pdfBridge && pdfBridge.closeReady) pdfBridge.closeReady({ ok, error });
   // 给回归留个可读的结果（关窗后窗口就没了，探针没法再问一次）
   App._lastCloseFlush = { ok, error };
@@ -3834,6 +3868,7 @@ if (window.pdfBridge && pdfBridge.onWillClose) pdfBridge.onWillClose(handleWillC
 async function flushBeforeLeave(where) {
   const r = await flushAnnosUntilClean(where);
   if (r.ok) {
+    flushPageReport();
     if (r.warn) toast(r.warn, 6000);
     if (r.note) toast('标注 ID 迁移没完成，但当前没有未保存的改动；下次打开这份文档会自动再试一次', 6000);
     return true;
@@ -5778,6 +5813,7 @@ function bind() {
         s.refName = base(c.newPath);
         touched = true;
       }
+      if (pendingPageReport && sameFilePath(pendingPageReport.path, c.oldPath)) pendingPageReport.path = c.newPath;
       if (sameFilePath(s.filePath, c.oldPath)) current = c;
     }
     if (current) migrateCurrentDocPath(current);
@@ -6221,7 +6257,7 @@ function bind() {
     const selected = sel && !sel.isCollapsed ? String(sel).trim() : '';
     const items = [];
     if (selected) {
-      items.push({ label: '复制选中文字（带出处）', run: () => copyWithSource(selected, n) });
+      items.push({ label: '复制选中文字', run: () => copyPlainText(selected) });
       items.push({ label: '摘录选中文字', run: () => App.quoteSelection(selected, n) });
       items.push({ label: '搜索选中文字', run: () => { const box = $('search-box'); if (box) { box.value = selected.slice(0, 80); App.doSearch(box.value); } } });
       items.push('-');

@@ -29,7 +29,12 @@ module.exports = `(async () => {
 
   $('#btn-library').click();
   await waitFor(() => !$('#library').hidden && $$('#lib-grid .lib-card').length === 2, 4000);
-  await open('itB');
+  const payloadB = await pdfBridge.lib.openItem('itB');
+  scrollToPage(3, true);
+  await App.openDocument(payloadB, { newTab: true });
+  await waitFor(() => App.state.itemKey === 'itB' && ['ok', 'missing'].includes(App.state.annoState.status), 10000);
+  const savedA = (await pdfBridge.lib.summary()).items.find((it) => it.key === 'itA');
+  push('翻页未到防抖时间就打开另一文档，原页码仍保存', savedA?.page === 3, savedA?.page);
   await waitFor(() => App.tabs.length === 2, 6000);
   push('打开不同 PDF 生成第二个标签', App.tabs.length === 2, 'tabs=' + App.tabs.length + ' html=' + $('#tabs').innerHTML);
   if (App.tabs.length !== 2) return { checks, stage: 'afterB', hasDoc: document.body.classList.contains('has-doc'), path: App.state.filePath, tabsHtml: $('#tabs').innerHTML };
@@ -43,16 +48,21 @@ module.exports = `(async () => {
   tabs[0].click();
   await waitFor(() => App.state.filePath === firstPath && $('#tabs .tab.active')?.dataset.tabId === App.activeTabId && ['ok', 'missing'].includes(App.state.annoState.status), 10000);
   push('点标签切回第一个文档', App.state.filePath === firstPath, App.state.filePath);
-  push('切回后页码恢复到条目进度', App.state.currentPage === 2, 'page=' + App.state.currentPage);
+  push('切回后页码恢复到最后阅读页', App.state.currentPage === 3, 'page=' + App.state.currentPage);
   await waitFor(() => (App.state.annos.get(1) || []).some((s) => s.text === 'tab-anno'), 5000);
   const backMark = (App.state.annos.get(1) || []).find((s) => s.text === 'tab-anno');
   push('切换标签不丢标注', !!backMark && backMark.comment === 'tab comment', JSON.stringify(backMark && { text: backMark.text, comment: backMark.comment }));
 
-  await sleep(300);
+  const [a, b] = App.tabs.map((tab) => tab.id);
+  await App.switchTab(b);
+  await App.switchTab(a);
+  push('还在加载时快速切回，另一标签仍指向原文档', App.tabs.find((tab) => tab.id === b)?.filePath === secondPath);
+  await waitFor(() => App.state.filePath === firstPath && ['ok', 'missing'].includes(App.state.annoState.status), 10000);
   const secondTab = $$('#tabs .tab')[1];
   secondTab.querySelector('.tab-x').click();
   await waitFor(() => App.tabs.length === 1, 3000);
   push('关闭非激活标签只移除一个', App.tabs.length === 1 && $$('#tabs .tab').length === 1, 'tabs=' + App.tabs.length);
+  scrollToPage(2, true);
   $$('#tabs .tab')[0].querySelector('.tab-x').click();
   await waitFor(() => App.tabs.length === 0, 4000);
   push('关闭最后一个标签回到空态', App.tabs.length === 0 && !document.body.classList.contains('has-doc') && $('#tabbar').hidden);
@@ -62,8 +72,9 @@ module.exports = `(async () => {
   const afterClose = await pdfBridge.loadAnnos(firstPath);
   push('关闭标签不删标注文件', JSON.stringify(afterClose).indexOf('tab-anno') >= 0, JSON.stringify(afterClose).slice(0, 160));
   const sum = await pdfBridge.lib.summary();
-  const a = sum.items.find((x) => x.key === 'itA');
-  const b = sum.items.find((x) => x.key === 'itB');
-  push('关闭标签不删磁盘 PDF', !!(a && a.hasFile) && !!(b && b.hasFile), JSON.stringify([a && a.hasFile, b && b.hasFile]));
+  const itemA = sum.items.find((x) => x.key === 'itA');
+  const itemB = sum.items.find((x) => x.key === 'itB');
+  push('关闭标签不删磁盘 PDF', !!itemA?.hasFile && !!itemB?.hasFile);
+  push('翻页后立即关标签仍保存页码', itemA?.page === 2, itemA?.page);
   return { checks, firstPath, secondPath };
 })()`;

@@ -292,7 +292,7 @@ window.SelectionUI = (function () {
       const text = pending.text;
       const page = pending.page || App.state.currentPage;
       if (action === 'copy') {
-        App.copyWithSource(text, page);
+        App.copyPlainText(text);
         try { window.getSelection().removeAllRanges(); } catch (_) {}
         hideBar();
       } else if (action === 'quote') {

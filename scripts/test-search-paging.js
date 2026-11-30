@@ -21,6 +21,9 @@ try {
   const items = [
     { key: 'a', title: 'Body document', attachment: { path: source }, notes: [{ id: 'n1', text: 'needle note' }] },
     { key: 'z-missing', title: 'Missing file', attachment: { path: path.join(dir, 'missing.pdf') } },
+    { key: 'standalone', title: 'Personal note', itemType: 'note', notes: [
+      { id: 'first', text: 'first body' }, { id: 'second', text: 'unique standalone paragraph' },
+    ] },
   ];
   // 字段限定分支的分页夹具：130 条只有元数据的条目
   for (let i = 0; i < 130; i++) items.push({ key: 'zq' + i, title: 'Zq paper ' + i, itemType: 'journalArticle' });
@@ -86,6 +89,26 @@ try {
     document.querySelector('#lib-ft [data-ft-type="all"]').click();
     await sleep(60);
     push('切回全部恢复列表',rows().length===40,String(rows().length));
+    document.querySelector('#lib-ft [data-ft-type="note"]').click();
+    document.querySelector('#lib-ft [data-ft-note="n1"]')?.click();
+    push('点笔记命中选中对应笔记', document.activeElement?.closest('[data-note-id]')?.dataset.noteId === 'n1');
+    box.value='title:zq';box.dispatchEvent(new Event('input',{bubbles:true}));
+    push('更换查询立即移除旧结果', rows().length===0);
+    await waitFor(()=>!!document.querySelector('#lib-ft [data-ft-kind="item"]'), 10000);
+    const before = App.tabs.length;
+    document.querySelector('#lib-ft [data-ft-kind="item"]')?.click();
+    push('点击无附件的条目命中打开详情', document.getElementById('ld-title').value.startsWith('Zq paper ') && App.tabs.length===before);
+    document.querySelector('[data-scope="trash"]').click();
+    box.value='unique standalone';box.dispatchEvent(new Event('input',{bubbles:true}));
+    await sleep(500);
+    document.querySelector('[data-scope="all"]').click();
+    const foundNote=await waitFor(()=>!!document.querySelector('#lib-ft [data-ft-note="second"]'), 10000);
+    push('退出回收站后执行当前查询', foundNote);
+    document.querySelector('#lib-ft [data-ft-note="second"]')?.click();
+    push('独立笔记命中打开对应正文', !document.getElementById('note-view').hidden &&
+      document.getElementById('nv-md').value==='unique standalone paragraph');
+    document.getElementById('nv-back').click();
+    await waitFor(()=>document.getElementById('note-view').hidden, 5000);
     box.value='';box.dispatchEvent(new Event('input',{bubbles:true}));
     await sleep(500);
     push('清空搜索收起面板',document.getElementById('lib-ft').hidden===true);

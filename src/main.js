@@ -544,8 +544,7 @@ function readAnnotationBundle(strict = false) {
   return out;
 }
 
-function buildBackupPayload() {
-  const files = resources.readBundle(currentDataDir());
+function buildBackupPayload(files = resources.readBundle(currentDataDir())) {
   return {
     app: 'trove',
     format: 1,
@@ -584,6 +583,32 @@ async function backupViaDialog() {
   } catch (err) { return { ok: false, error: String(err && err.message ? err.message : err) }; }
 }
 
+function writePreRestoreBackup() {
+  const backupDir = path.join(currentDataDir(), 'backups');
+  const file = path.join(backupDir, 'pre-restore-' + Date.now() + '.json');
+  try {
+    atomicWrite(file, JSON.stringify(buildBackupPayload()));
+    return file;
+  } catch (err) {
+    if (err.code !== 'BACKUP_TOO_LARGE') throw err;
+  }
+
+  const dataDir = currentDataDir();
+  const snapshot = buildBackupPayload({});
+  fs.mkdirSync(backupDir, { recursive: true });
+  const directory = fs.mkdtempSync(path.join(backupDir, 'pre-restore-'));
+  const resourceDir = path.join(directory, 'resources');
+  fs.mkdirSync(resourceDir);
+  for (const name of resources.listFiles(dataDir)) {
+    const target = path.join(resourceDir, name);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(path.join(dataDir, name), target);
+  }
+  const manifest = path.join(directory, 'backup.json');
+  atomicWrite(manifest, JSON.stringify({ ...snapshot, resourceStorage: 'directory' }));
+  return manifest;
+}
+
 function restoreFromFile(file) {
   let obj;
   try {
@@ -597,14 +622,15 @@ function restoreFromFile(file) {
   }
   const tx = new resources.FileTransaction();
   try {
-    const pre = path.join(currentDataDir(), 'backups', 'pre-restore-' + Date.now() + '.json');
-    atomicWrite(pre, JSON.stringify(buildBackupPayload()));
+    const pre = writePreRestoreBackup();
     const files = Object.assign({}, obj.resources || {});
     for (const [name, data] of Object.entries(obj.images || {})) {
       if (path.basename(name) !== name || !/\.png$/i.test(name)) throw new Error('备份图片路径不合法');
       if (!Object.hasOwn(files, 'snapshots/' + name)) files['snapshots/' + name] = data;
     }
-    const map = resources.installResources(tx, currentDataDir(), null, files);
+    const resourceDir = obj.resourceStorage === 'directory' ? path.join(path.dirname(file), 'resources') : null;
+    if (resourceDir && !fs.lstatSync(resourceDir).isDirectory()) throw new Error('恢复快照缺少资源目录');
+    const map = resources.installResources(tx, currentDataDir(), resourceDir, resourceDir ? null : files);
     const store = resources.remapStore(obj.library, obj.sourceDataDir, currentDataDir(), map);
     // Normalize before publishing so invalid metadata cannot leave a half-restored library.
     const normalized = library.combineStores(store, { items: [] });
@@ -1483,6 +1509,8 @@ function similarDocsFor(targetPath, limit) {
   const items = (library.load().items || []).filter((it) => !it.deletedAt && it.attachment && it.attachment.path);
   const docs = [];
   const keyParts = [];
+  const target = path.resolve(targetPath);
+  let targetVector = null;
   for (const it of items) {
     const abs = path.resolve(it.attachment.path);
     let entry = null;
@@ -1497,6 +1525,7 @@ function similarDocsFor(targetPath, limit) {
       similarVec.set(abs, hit);
     }
     if (!hit.vector.size) continue;
+    if (abs === target) targetVector = hit.vector;
     docs.push({ path: abs, title: it.title || path.basename(abs), vector: hit.vector });
     keyParts.push(abs + '|' + stamp);
   }
@@ -1506,12 +1535,12 @@ function similarDocsFor(targetPath, limit) {
     similarCorpus = Similar.buildCorpus(docs);
     similarCorpusKey = key;
   }
-  const me = similarVec.get(path.resolve(targetPath));
-  if (!me || !me.vector.size) return { ok: false, error: '这篇还没有可用的全文索引', indexed: similarCorpus.n };
-  const ranked = Similar.rank(me.vector, similarCorpus, { limit: Math.max(3, Math.min(20, Number(limit) || 8)) + 1 });
+  if (!targetVector) return { ok: false, error: '这篇还没有可用的全文索引', indexed: similarCorpus.n };
+  const maxResults = Math.max(3, Math.min(20, Math.trunc(Number(limit)) || 8));
+  const candidates = similarCorpus.docs.filter((doc) => doc.path !== target);
+  const ranked = Similar.rank(targetVector, { ...similarCorpus, docs: candidates }, { limit: maxResults });
   const out = [];
   for (const r of ranked) {
-    if (path.resolve(r.path) === path.resolve(targetPath)) continue;
     const it = library.findItemByPath(r.path);
     if (!it || it.deletedAt) continue;
     out.push({
@@ -1912,8 +1941,10 @@ function annotationResults(q, ast, byPath) {
     if (!p) continue;
     const it = byPath ? byPath.get(p) : library.findItemByPath(p);
     if (!it || it.deletedAt) continue;
-    for (const pg of (data.pages || [])) {
-      for (const sh of (pg && pg.shapes) || []) {
+    for (const pg of Array.isArray(data.pages) ? data.pages : []) {
+      const shapes = pg && Array.isArray(pg.shapes) ? pg.shapes : [];
+      for (const [index, sh] of shapes.entries()) {
+        if (!sh) continue;
         const text = [sh.text, sh.comment].filter(Boolean).join(' ').trim();
         if (!text) continue;
         const hay = query.fold(text);
@@ -1921,6 +1952,7 @@ function annotationResults(q, ast, byPath) {
         out.push({
           key: it.key, title: it.title || '(无标题)', page: pg.page || 1,
           type: 'annotation', label: sh.comment ? '批注' : '摘录',
+          annotationId: sh.id || legacyAnnoId(entry.name.replace(/\.json$/i, ''), pg.page || 0, index),
           snippet: makeSnippet(text, A), path: p,
           ...query.scoreText(hay, A),
         });
@@ -2007,7 +2039,7 @@ async function fulltextResults(queryRaw, opts) {
     for (const r of annotationResults(queryRaw, ast, byPath)) {
       const it = byKey.get(r.key);
       if (hasFields && (!it || !query.matchFieldsNot(it, ast))) continue;
-      const id = 'an:' + r.key + ':' + r.page + ':' + r.snippet;
+      const id = 'an:' + r.key + ':' + r.annotationId;
       if (seen.has(id)) continue;
       seen.add(id);
       out.push(r);
@@ -2539,8 +2571,13 @@ function relinkItemToPath(it, newPath) {
     if (!fs.existsSync(newPath)) throw new Error('选择的文件不存在');
     const oldAnno = oldPath && annoFileFor(oldPath), newAnno = annoFileFor(newPath);
     if (oldAnno && oldAnno !== newAnno && fs.existsSync(oldAnno)) {
-      const source = JSON.parse(fs.readFileSync(oldAnno, 'utf8'));
-      const target = fs.existsSync(newAnno) ? JSON.parse(fs.readFileSync(newAnno, 'utf8')) : { pages: [] };
+      const sourceState = sidecar.readPath(oldAnno);
+      const targetState = sidecar.readPath(newAnno);
+      if (sourceState.status !== 'ok') throw new Error(sourceState.error || '原标注文件不可读');
+      if (targetState.status === 'broken') throw new Error(targetState.error);
+      const source = sourceState.data;
+      const target = targetState.data || {};
+      target.pages = target.pages || [];
       for (const pg of source.pages || []) {
         let dest = target.pages.find((p) => p.page === pg.page);
         if (!dest) { dest = { page: pg.page, shapes: [] }; target.pages.push(dest); }
@@ -2550,6 +2587,15 @@ function relinkItemToPath(it, newPath) {
           if (!existing) dest.shapes.push(shape);
         }
       }
+      const bookmarks = new Map();
+      for (const list of [source.bookmarks, target.bookmarks]) {
+        for (const bookmark of Array.isArray(list) ? list : []) {
+          if (bookmark && Number.isInteger(bookmark.page) && bookmark.page > 0) bookmarks.set(bookmark.page, bookmark);
+        }
+      }
+      if (bookmarks.size) target.bookmarks = Array.from(bookmarks.values()).sort((a, b) => a.page - b.page);
+      const pendingIds = { ...pendingIdsOf(source), ...pendingIdsOf(target) };
+      if (Object.keys(pendingIds).length) target.pendingIds = pendingIds;
       target.path = newPath; target.saved = Date.now();
       tx.add(newAnno, JSON.stringify(target)); // 原标注仍保留，其他引用旧附件的条目不受影响。
     }
@@ -3124,13 +3170,13 @@ function scanAllAnnotations() {
     return { list: out, complete: false, failures: ['目录读不到：' + String((err && (err.code || err.message)) || err)] };
   }
   for (const f of files) {
-    let obj = null;
-    try { obj = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); }
-    catch (err) {
+    const state = sidecar.readPath(path.join(dir, f));
+    if (state.status !== 'ok') {
       complete = false;
-      if (failures.length < 8) failures.push(f + '：' + String((err && (err.code || err.message)) || err));
+      if (failures.length < 8) failures.push(f + '：' + (state.error || '文件已不可读'));
       continue;
     }
+    const obj = state.data;
     const pages = (obj && Array.isArray(obj.pages)) ? obj.pages : [];
     const filePath = String((obj && obj.path) || '');
     const fileId = f.replace(/\.json$/i, '');
@@ -3452,21 +3498,33 @@ ipcMain.handle('lib-review-draft', (_e, info) => {
 // 存 userData/reading-stats.json（不进 library.json：高频小写会搅乱库文件的保存节奏）。
 function readingStatsPath() { return path.join(app.getPath('userData'), 'reading-stats.json'); }
 
+function readReadingStats() {
+  try {
+    const raw = fs.readFileSync(readingStatsPath(), 'utf8').replace(/^\uFEFF/, '');
+    const stats = JSON.parse(raw);
+    if (!stats || !stats.days || typeof stats.days !== 'object' || Array.isArray(stats.days)) {
+      throw new Error('阅读统计文件结构无效');
+    }
+    return stats;
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
 ipcMain.handle('reading-stats-load', () => {
   try {
-    const raw = fs.readFileSync(readingStatsPath(), 'utf8');
-    return { ok: true, stats: JSON.parse(raw) };
+    return { ok: true, stats: readReadingStats() };
   } catch (err) {
-    if (err.code !== 'ENOENT') console.warn('[reading-stats] load failed:', err.message);
-    return { ok: true, stats: null };
+    console.warn('[reading-stats] load failed:', err.message);
+    return { ok: false, stats: null, error: err.message };
   }
 });
 
 ipcMain.handle('reading-stats-merge', (_e, info) => {
   try {
     const ReadingStats = require('./readingstats.js');
-    let disk = null;
-    try { disk = JSON.parse(fs.readFileSync(readingStatsPath(), 'utf8')); } catch (_) { disk = null; }
+    const disk = readReadingStats();
     // 渲染进程传来的增量独立累计（见 renderer 侧心跳），与磁盘直接相加
     const merged = ReadingStats.merge(disk, info && info.stats);
     atomicWrite(readingStatsPath(), JSON.stringify(merged));

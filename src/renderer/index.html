@@ -760,9 +760,9 @@
   <!-- 文字批注输入框（绝对定位到页面点击处） -->
   <textarea id="text-editor" rows="1" spellcheck="false" placeholder="Enter 完成 · Esc 取消" hidden></textarea>
 
-  <!-- 选中文字后的浮动工具条（v11；v27 增加复制/摘录并附出处） -->
+  <!-- 选中文字后的浮动工具条（复制仅保留原文；摘录仍附出处写入笔记） -->
   <div id="sel-bar" hidden>
-    <button class="sel-btn" data-sel="copy" title="复制选中文字，自动附出处">复制</button>
+    <button class="sel-btn" data-sel="copy" title="复制选中文字（仅原文，不含出处）">复制</button>
     <button class="sel-btn" data-sel="highlight">高亮</button>
     <button class="sel-btn" data-sel="comment">高亮 + 评论</button>
     <!-- 摘录、下划线与颜色收进「更多」：浮条不遮住下一行，六色和取色器仍一点可达 -->
