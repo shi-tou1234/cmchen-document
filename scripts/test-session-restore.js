@@ -83,6 +83,8 @@ try {
     const cur=window.App.tabs.find(t=>t.id===window.App.activeTabId);
     push('激活标签是 alpha',cur&&/alpha/.test(cur.filePath||''),cur&&cur.filePath);
     const tabA=window.App.tabs.find(t=>/alpha/.test(t.filePath||''));
+    const tabB=window.App.tabs.find(t=>/beta/.test(t.filePath||''));
+    push('后台标签恢复元数据，尚未读入 PDF', !!tabB?.deferred && tabB.data === null);
     push('A 标签记住第 2 页',tabA&&tabA.page===2,String(tabA&&tabA.page));
     const onA=await waitFor(()=>window.App.state.currentPage===2,6000);
     push('A 滚回第 2 页',onA,String(window.App.state.currentPage));
@@ -193,6 +195,7 @@ try {
     push('激活标签加载到第 2 页',firstOk,String(App.state.currentPage));
     // 实际切到后台标签：按需加载后页码正确
     const t3=App.tabs.find(t=>/pg-3/.test(norm(t.filePath)));
+    push('切换前后台 PDF 字节为空', !!t3?.deferred && t3.data === null);
     await App.switchTab(t3.id);
     const thirdOk=await waitFor(()=>App.state.currentPage===3,6000);
     push('切到后台标签页码正确（3）',thirdOk,String(App.state.currentPage));

@@ -897,6 +897,7 @@ function makeTab(payload) {
     return {
       id: 'tab-' + (++App.tabSeq),
       kind: 'rich',
+      deferred: !!payload.deferred,
       fileName: payload.fileName || '未命名文档',
       filePath: payload.filePath || '',
       itemKey: payload.itemKey || '',
@@ -912,10 +913,11 @@ function makeTab(payload) {
     };
   }
   const raw = payload.data;
-  const data = raw instanceof Uint8Array ? raw.slice() : new Uint8Array(raw);
+  const data = payload.deferred ? null : (raw instanceof Uint8Array ? raw.slice() : new Uint8Array(raw));
   return {
     id: 'tab-' + (++App.tabSeq),
     kind: 'pdf',
+    deferred: !!payload.deferred,
     fileName: payload.fileName || '未命名.pdf',
     filePath: payload.filePath || '',
     itemKey: payload.itemKey || '',
@@ -942,9 +944,36 @@ function renderTabs() {
   scheduleSessionSave();   // v33：标签增删 / 切换后同步会话清单
 }
 
-function loadTab(tab) {
+async function loadTab(tab) {
   if (!tab) return;
   App.activeTabId = tab.id;
+  if (tab.deferred) {
+    const my = ++loadSeq;
+    setStatus('正在打开 ' + tab.fileName + '…');
+    let payload;
+    try {
+      payload = await window.pdfBridge.openDocPath({ path: tab.filePath, page: tab.page });
+    } catch (error) {
+      payload = { ok: false, error: error.message };
+    }
+    if (my !== loadSeq || tab.id !== App.activeTabId || tabById(tab.id) !== tab) return;
+    if (!payload?.ok) {
+      const previous = tabById(displayedTabId);
+      if (previous) App.activeTabId = previous.id;
+      const message = '打开失败：' + (payload?.error || '文档不可读');
+      setStatus(message);
+      toast(message);
+      renderTabs();
+      return;
+    }
+    tab.deferred = false;
+    tab.itemKey = payload.itemKey || '';
+    tab.item = payload.item || null;
+    tab.citation = payload.citation || '';
+    tab.format = payload.format || '';
+    tab.pages = payload.pages;
+    tab.data = payload.data;
+  }
   if (tab.kind === 'rich') {
     loadRichDoc({
       ok: true, kind: 'rich', pages: tab.pages, fileName: tab.fileName, filePath: tab.filePath,
@@ -953,7 +982,7 @@ function loadTab(tab) {
     });
     return;
   }
-  loadPdf(tab.data.slice(), tab.fileName, false, {
+  loadPdf(tab.data, tab.fileName, false, {
     filePath: tab.filePath, itemKey: tab.itemKey, item: tab.item, citation: tab.citation,
     startPage: tab.page, rotation: tab.rotation, refPage: tab.refPage,
     refPath: tab.refPath || '', refName: tab.refName || '',
@@ -964,6 +993,10 @@ async function switchTab(id, page) {
   const t = tabById(id);
   if (!t) return;
   if (id === App.activeTabId) {
+    if (t.deferred) {
+      if (page) t.page = Math.max(1, Math.floor(+page || 1));
+      return loadTab(t);
+    }
     if (page) scrollToPage(page, false, true);
     return;
   }
@@ -1066,7 +1099,7 @@ async function openDocument(payload, opts) {
   const p = payload.filePath || '';
   const same = p ? App.tabs.find((t) => t.filePath === p) : null;
   if (same && !o.forceNew) {
-    if (same.id === App.activeTabId) {
+    if (same.id === App.activeTabId && !same.deferred) {
       if (payload.startPage) scrollToPage(payload.startPage, false, true);
     } else switchTab(same.id, payload.startPage);
     return;
@@ -1090,6 +1123,7 @@ async function openDocument(payload, opts) {
       tab.data = raw instanceof Uint8Array ? raw.slice() : new Uint8Array(raw);
       tab.pages = null;
     }
+    tab.deferred = false;
     tab.fileName = payload.fileName || tab.fileName;
     tab.filePath = p;
     tab.itemKey = payload.itemKey || '';
@@ -1110,7 +1144,7 @@ async function openDocument(payload, opts) {
     }));
     return;
   }
-  loadPdf(tab.data.slice(), tab.fileName, false, Object.assign({}, payload, {
+  loadPdf(tab.data, tab.fileName, false, Object.assign({}, payload, {
     startPage: tab.page, filePath: tab.filePath, itemKey: tab.itemKey,
     item: tab.item, citation: tab.citation,
     rotation: tab.rotation, refPage: tab.refPage,
@@ -5709,40 +5743,36 @@ function bind() {
     else openDocument(res, { newTab: true });
   });
   // v33：启动恢复上次会话。主进程只在「无命令行文件 + 设置开启 + 有会话」时推送；
-  // 这里逐个按路径取回文档字节打开，文件已移走的跳过并计数。
+  // 先确认路径可用，再只加载激活的文档。后台标签在第一次切到时加载。
   if (window.pdfBridge.onSessionRestore) {
     window.pdfBridge.onSessionRestore(async (info) => {
       const tabs = (info && info.tabs) || [];
-      // R06：恢复全部记录（上限与保存一致，主进程已按 20 条裁剪），不再截断前 8 个；
-      // 恢复期间挂起会话写入，结束后按实际打开的清单落一次盘并提示跳过数。
-      // N05：后台标签只建标签对象、不启动加载——openDocument 会在 PDF 尚在异步加载时
-      // 就返回，下一个标签的 syncActiveTab 会把还没就位的页码覆盖掉。标签对象自带
-      // 文档字节，切到哪个标签 loadTab 就加载哪个，页码各归各的。
-      let opened = 0, activeId = null;
+      if (App.tabs.length) return;
+      const startingLoad = loadSeq;
       sessionRestoring = true;
+      let restored;
       try {
-        for (const t of tabs) {
+        restored = (await Promise.all(tabs.map(async (t) => {
           try {
-            const payload = await window.pdfBridge.openDocPath({ path: t.path, page: t.page });
-            if (!payload || !payload.ok || !payload.filePath) continue;
-            payload.rotation = normRot(t.rotation || 0);   // v34：恢复视图旋转与参考页
-            payload.refPage = Math.max(1, Math.floor(+t.refPage || t.page || 1));
-            // 2026-10-29：对照文献也随标签恢复；文件不在了会在分屏打开时提示并退回同文档
-            payload.refPath = t.refPath || '';
-            payload.refName = t.refName || '';
-            const tab = makeTab(payload);
-            App.tabs.push(tab);
-            opened++;
-            if (info.active && t.path === info.active) activeId = tab.id;
-          } catch (_) {}
-        }
+            const payload = await window.pdfBridge.openDocPath({ path: t.path, page: t.page, deferred: true });
+            if (!payload?.ok || !payload.filePath) return null;
+            return makeTab({ ...payload,
+              rotation: normRot(t.rotation || 0),
+              refPage: Math.max(1, Math.floor(+t.refPage || t.page || 1)),
+              refPath: t.refPath || '', refName: t.refName || '',
+            });
+          } catch (_) { return null; }
+        }))).filter(Boolean);
       } finally {
         sessionRestoring = false;
       }
-      renderTabs();
-      // 只加载激活项（没有记录就落在最后一个），其余标签等用户切换时再加载
-      const target = (activeId && tabById(activeId)) || App.tabs[App.tabs.length - 1];
+      // 用户主动打开的文档有优先权，启动恢复的回执可能更晚回来。
+      if (startingLoad !== loadSeq || App.tabs.length) { saveSessionNow(); return; }
+      App.tabs.push(...restored);
+      const opened = restored.length;
+      const target = restored.find((tab) => tab.filePath === info.active) || restored.at(-1);
       if (target) loadTab(target);
+      renderTabs();
       saveSessionNow();
       const skipped = tabs.length - opened;
       if (opened && skipped) toast('已恢复上次打开的 ' + opened + ' 个标签页；' + skipped + ' 个文件未能打开，已跳过', 5000);

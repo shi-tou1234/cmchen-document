@@ -279,6 +279,18 @@ ipcMain.handle('open-doc-path', async (_e, info) => {
   const p = info && info.path;
   if (!p || typeof p !== 'string') return { ok: false, error: '路径为空' };
   const page = Math.max(1, Math.floor(+(info && info.page)) || 1);
+  if (info.deferred === true) {
+    const ext = docconvert.extOf(p);
+    if (!docconvert.isSupported(p) || ext === 'ppt') return { ok: false, error: '文档格式不受支持' };
+    try {
+      if (!(await fs.promises.stat(p)).isFile()) return { ok: false, error: '路径不是文件' };
+    } catch (error) {
+      return { ok: false, error: error.message };
+    }
+    const item = library.findItemByPath(p);
+    return { ok: true, deferred: true, filePath: p, fileName: path.basename(p),
+      kind: ext === 'pdf' ? 'pdf' : 'rich', startPage: page, itemKey: item?.key || '' };
+  }
   const payload = await readDocPayload(p, { startPage: page });
   if (!payload.ok) return payload;
   const libItem = library.findItemByPath(p);
