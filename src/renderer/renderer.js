@@ -295,6 +295,7 @@ function startRender(n, el) {
   });
   el._task = task;
   activeRenders.add(n);
+  if (n === s.currentPage) buildTextLayer(n);
   task.promise.then(() => {
     // 过期任务（页面已被释放 / 已被新一轮渲染替换 / 已换文档）：不许把离屏页重新标成已渲染
     if (el._task !== task || gen !== loadSeq) return;
@@ -302,7 +303,7 @@ function startRender(n, el) {
     activeRenders.delete(n);
     s.rendered.set(n, true);
     el._renderScale = ps;   // 记下这张位图是按多大的缩放画的，缩放变了要重画
-    scheduleTextLayer(n);   // 文本层不必卡在「出图这一刻」铺：交给空闲时间，别和滚动抢主线程
+    scheduleTextLayer(n, el);   // 预渲染页的文字层留到空闲时间
     paintSearchHl(n);       // 若该页有搜索命中，画高亮
   }).catch((err) => {
     if (el._task === task && gen === loadSeq) { el._task = null; activeRenders.delete(n); }
@@ -328,8 +329,8 @@ App.renderQueueState = () => ({
 // 文本层（可选中 / 可朗读的透明文字）延后一点点铺：一页几百个 span + 一次强制重排，
 // 铺在渲染完成的同一个回调里，等于「刚出图又卡一下」，连续滚动时尤其明显。
 // 延后上限 200ms：空闲就立刻铺，正忙也不会拖到用户想选字时还没铺上。
-function scheduleTextLayer(n) {
-  const run = () => buildTextLayer(n);
+function scheduleTextLayer(n, page) {
+  const run = () => { if (App.pageEl(n) === page) buildTextLayer(n); };
   if (window.requestIdleCallback) window.requestIdleCallback(run, { timeout: 200 });
   else setTimeout(run, 120);
 }
@@ -1237,12 +1238,14 @@ async function pdfPageAt(n) {
 async function getTextContent(n) {
   const s = App.state;
   if (s.textCache.has(n)) return s.textCache.get(n);
+  const doc = s.pdfDoc;
   // 已渲染的页走快路径（一个 tick 都不多等），没渲染的页才去 pdfDoc 现取
   const el = App.pageEl(n);
   let pg = el && el._pdfPage;
   if (!pg) pg = await pdfPageAt(n);
-  if (!pg) return [];
+  if (!pg || s.pdfDoc !== doc) return [];
   const tc = await pg.getTextContent();
+  if (s.pdfDoc !== doc) return [];
   const items = (tc && tc.items) || [];
   s.textCache.set(n, items);
   // styles 里带 ascent（字体上升高度，比例）与 fontFamily：文本层要按它摆盒子，不然盒子会和字错位
@@ -1263,14 +1266,13 @@ function buildTextLayer(n) {
   const el = App.pageEl(n);
   if (!el || !el._pdfPage) return Promise.resolve();
   if (el._textPromise) return el._textPromise;
-  el._textDone = true;
   el._textPromise = (async () => {
     try {
       const host = el.querySelector('.textlayer');
       if (!host) return;
       const vp = el._pdfPage.getViewport({ scale: 1 });
-      let items;
-      try { items = await getTextContent(n); } catch (_) { items = []; }
+      const items = await getTextContent(n);
+      if (App.pageEl(n) !== el) return;
       const styles = (App.state.styleCache && App.state.styleCache.get(n)) || {};
       const frag = document.createDocumentFragment();
       const made = [];   // 插进 DOM 之后才量得出自然宽度，先攒着
@@ -1285,22 +1287,28 @@ function buildTextLayer(n) {
         span.textContent = item.str;
         span.dataset.item = String(i);   // 朗读按 item 序号回查 span
         if (st && st.fontFamily) span.style.fontFamily = st.fontFamily;
-        span.style.left = tx[4] + 'px';
+        if (item.dir === 'rtl' || item.dir === 'ltr') span.dir = item.dir;
         // 基线 → 盒子顶：有 ascent 就用字体的（pdf.js 给的是比例，0.72 这种；
         // 个别版本给千分比 718，两种都认），拿不到按 0.8 估
         let ascent = 0.8;
         if (st && isFinite(st.ascent) && st.ascent > 0) ascent = st.ascent > 1.5 ? st.ascent / 1000 : st.ascent;
-        span.style.top = (tx[5] - fh * ascent) + 'px';
+        const angle = Math.atan2(tx[1], tx[0]) + (st?.vertical ? Math.PI / 2 : 0);
+        const aboveBaseline = fh * ascent;
+        span.style.left = (tx[4] + aboveBaseline * Math.sin(angle)) + 'px';
+        span.style.top = (tx[5] - aboveBaseline * Math.cos(angle)) + 'px';
         span.style.fontSize = fh + 'px';
-        span._pdfW = Math.max(0, +item.width || 0);       // PDF 记录的字宽（单位坐标）
-        span._ang = Math.atan2(tx[1], tx[0]) || 0;
+        span._pdfW = Math.max(0, +(st?.vertical ? item.height : item.width) || 0);
+        span._ang = angle;
         frag.appendChild(span);
+        if (item.hasEOL) frag.appendChild(document.createElement('br'));
         made.push(span);
       }
-      host.appendChild(frag);
-      for (const span of made) {
+      host.replaceChildren(frag);
+      // 先一起读自然字宽，再一起改 transform，避免逐字触发布局。
+      const widths = made.map((span) => span.offsetWidth);
+      for (const [index, span] of made.entries()) {
         const target = span._pdfW;
-        const nat = span.offsetWidth;
+        const nat = widths[index];
         const sx = target > 0.5 && nat > 0.5 ? target / nat : 1;
         const ang = span._ang;
         const parts = [];
@@ -1308,7 +1316,10 @@ function buildTextLayer(n) {
         if (Math.abs(sx - 1) > 0.002) parts.push('scaleX(' + sx.toFixed(4) + ')');
         if (parts.length) span.style.transform = parts.join(' ');
       }
-    } catch (_) { /* 文本层失败不应阻断渲染；朗读会把它当无文字处理 */ }
+    } catch (error) {
+      el._textPromise = null;
+      if (App.pageEl(n) === el) console.warn('[text-layer] page ' + n, error);
+    }
   })();
   return el._textPromise;
 }

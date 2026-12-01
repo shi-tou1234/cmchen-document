@@ -23,7 +23,7 @@ const { app, BrowserWindow } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { PDFDocument, StandardFonts } = require('pdf-lib');
+const { PDFDocument, StandardFonts, degrees } = require('pdf-lib');
 
 const RENDERER = path.join(__dirname, '..', 'src', 'renderer', 'index.html');
 const PRELOAD = path.join(__dirname, '..', 'src', 'preload.js');
@@ -42,6 +42,7 @@ async function makeDensePdf(file) {
     });
     y -= 12;
   }
+  page.drawText('Rotated text must remain selectable', { x: 550, y: 604, size: 14, font, rotate: degrees(90) });
   fs.writeFileSync(file, await doc.save());
 }
 
@@ -74,7 +75,7 @@ async function probe(win) {
     const unitW = el._unit.w;
     const scale = host.getBoundingClientRect().width / unitW;
     const items = App.state.textCache.get(1) || [];
-    const rows = spans.map((sp) => {
+    const rows = spans.filter((sp) => !sp.textContent.startsWith('Rotated text')).map((sp) => {
       const r = sp.getBoundingClientRect();
       const it = items[+sp.dataset.item];
       return {
@@ -148,6 +149,19 @@ async function probe(win) {
     push('页面行数足够做拖选用例', false, 'rows=' + geo.count);
   }
 
+  const rotated = await js(`(() => {
+    const page = App.pageEl(1);
+    const host = page.querySelector('.textlayer');
+    const items = App.state.textCache.get(1);
+    const item = items.find((it) => it.str?.startsWith('Rotated text'));
+    const [,,,, x, y] = pdfjsLib.Util.transform(page._pdfPage.getViewport({ scale: 1 }).transform, item.transform);
+    const rect = host.getBoundingClientRect();
+    const scale = rect.width / page._unit.w;
+    return { from: { x: rect.left + (x - 5) * scale, y: rect.top + (y - 1) * scale },
+      to: { x: rect.left + (x - 5) * scale, y: rect.top + (y - 100) * scale } };
+  })()`);
+  const rotatedSelection = await drag(rotated.from, rotated.to);
+  push('从旋转文字的可见字形上拖选', rotatedSelection.text.includes('Rotated text'), rotatedSelection.text);
   return { checks, geo: { scale: geo.scale, count: geo.count } };
 }
 
