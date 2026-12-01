@@ -49,31 +49,45 @@ let code = 0;
   // 两条边界都要对：能靠收起省出一行时才收；窄到收了也不够，就别多出这个「更多」。
   let overflowOk = false, overflowDetail = 'unsupported';
   let pointlessOk = false, pointlessDetail = 'unsupported';
+  const desc = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+  const outputBtn = $('#tb-output-btn');
+  const originalMinWidth = outputBtn.style.minWidth;
+  const fake = (w) => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => w });
+    window.dispatchEvent(new Event('resize'));
+  };
   try {
-    const desc = Object.getOwnPropertyDescriptor(window, 'innerWidth');
-    const fake = (w) => {
-      Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => w });
-      window.dispatchEvent(new Event('resize'));
-    };
-    // 页面排列改成常驻小按钮后，能搬进「更多」的只剩导出这一组：
-    // 只有「收起它刚好省出一行」的那一小段宽度才会出现更多按钮。
     fake(1105);
-    overflowOk = !$('#tb-overflow-wrap').hidden &&
-      $('#tb-output-wrap').parentElement === $('#tb-overflow-pop');
     const hNarrow = tb.getBoundingClientRect().height;
     push('窄窗口（1105px）下主栏仍单行', hNarrow < 50, '高度 ' + Math.round(hNarrow) + 'px');
-    overflowDetail = 'output@' + $('#tb-output-wrap').parentElement.id;
     fake(900);
     const h900 = tb.getBoundingClientRect().height;
     push('900px 下主栏仍单行', h900 < 50, '高度 ' + Math.round(h900) + 'px');
+
+    // 人为加宽可收起的导出按钮，让能节省一行的区间足够大。
+    // 真实宽度下该区间取决于字体、缩放与图标尺寸，由 test-review-172 覆盖。
+    outputBtn.style.minWidth = '200px';
+    for (let w = Math.min(1180, tb.clientWidth); w > 760; w -= 8) {
+      fake(w);
+      if (!$('#tb-overflow-wrap').hidden && $('#tb-output-wrap').parentElement === $('#tb-overflow-pop')) {
+        overflowOk = true;
+        overflowDetail = 'width=' + w;
+        break;
+      }
+    }
+    outputBtn.style.minWidth = originalMinWidth;
     fake(760);
     pointlessOk = $('#tb-overflow-wrap').hidden &&
       $('#tb-output-wrap').parentElement === $('#toolbar');
     pointlessDetail = 'hidden=' + $('#tb-overflow-wrap').hidden + ' parent=' + $('#tb-output-wrap').parentElement.id;
-    fake(1180);
-    if (desc && desc.get) Object.defineProperty(window, 'innerWidth', desc);
+  } catch (e) {
+    overflowDetail = String(e && e.message);
+  } finally {
+    outputBtn.style.minWidth = originalMinWidth;
+    if (desc) Object.defineProperty(window, 'innerWidth', desc);
+    else delete window.innerWidth;
     window.dispatchEvent(new Event('resize'));
-  } catch (e) { overflowDetail = String(e && e.message); }
+  }
   push('窄窗口时导出收进「更多」', overflowOk, overflowDetail);
   push('收了也省不出一行时不多出「更多」', pointlessOk, pointlessDetail);
   push('宽窗口时分组回到主栏', $('#tb-output-wrap').parentElement === $('#toolbar') &&
