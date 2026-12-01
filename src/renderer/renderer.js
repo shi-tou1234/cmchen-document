@@ -1278,10 +1278,14 @@ function buildTextLayer(n) {
       const made = [];   // 插进 DOM 之后才量得出自然宽度，先攒着
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
-        if (!item || !item.str) continue;
+        if (typeof item?.str !== 'string') continue;
+        if (!item.str) {
+          if (item.hasEOL) frag.appendChild(document.createElement('br'));
+          continue;
+        }
         const tx = window.pdfjsLib.Util.transform(vp.transform, item.transform);
         const fh = Math.hypot(tx[2], tx[3]);
-        if (!fh || !isFinite(fh)) continue;
+        if (!fh || !Number.isFinite(fh)) continue;
         const st = styles[item.fontName];
         const span = document.createElement('span');
         span.textContent = item.str;
@@ -1291,7 +1295,11 @@ function buildTextLayer(n) {
         // 基线 → 盒子顶：有 ascent 就用字体的（pdf.js 给的是比例，0.72 这种；
         // 个别版本给千分比 718，两种都认），拿不到按 0.8 估
         let ascent = 0.8;
-        if (st && isFinite(st.ascent) && st.ascent > 0) ascent = st.ascent > 1.5 ? st.ascent / 1000 : st.ascent;
+        if (st && Number.isFinite(st.ascent) && st.ascent > 0) {
+          const height = st.ascent + Math.abs(st.descent || 0);
+          if (st.descent && height > 0) ascent = st.ascent / height;
+          else if (st.ascent <= 1) ascent = st.ascent;
+        }
         const angle = Math.atan2(tx[1], tx[0]) + (st?.vertical ? Math.PI / 2 : 0);
         const aboveBaseline = fh * ascent;
         span.style.left = (tx[4] + aboveBaseline * Math.sin(angle)) + 'px';
@@ -1299,6 +1307,10 @@ function buildTextLayer(n) {
         span.style.fontSize = fh + 'px';
         span._pdfW = Math.max(0, +(st?.vertical ? item.height : item.width) || 0);
         span._ang = angle;
+        if (!item.str.trim() && span._pdfW > fh * 1.5) {
+          span.classList.add('text-spacer');
+          host.classList.add('has-text-spacers');
+        }
         frag.appendChild(span);
         if (item.hasEOL) frag.appendChild(document.createElement('br'));
         made.push(span);
@@ -1310,6 +1322,7 @@ function buildTextLayer(n) {
         const target = span._pdfW;
         const nat = widths[index];
         const sx = target > 0.5 && nat > 0.5 ? target / nat : 1;
+        span._hitWidth = target > 0.5 ? target : nat;
         const ang = span._ang;
         const parts = [];
         if (Math.abs(ang) > 0.001) parts.push('rotate(' + ang + 'rad)');
@@ -1322,6 +1335,43 @@ function buildTextLayer(n) {
     }
   })();
   return el._textPromise;
+}
+
+// 表格的列间距可能被 PDF.js 作为一个很宽的空格返回，Chromium 的原生拖选在这些页
+// 容易跳到错误的行。把鼠标位置先投到实际文本行的中线，再让浏览器求字符偏移。
+function pdfTableCaret(page, clientX, clientY, allowGap) {
+  const host = page?.querySelector('.textlayer');
+  const matrix = page?.querySelector('.anno-base')?.getScreenCTM();
+  if (!host || !matrix) return null;
+  const point = new DOMPoint(clientX, clientY).matrixTransform(matrix.inverse());
+  const direct = document.elementFromPoint(clientX, clientY)?.closest('span[data-item]:not(.text-spacer)');
+  let best;
+  const candidates = direct && host.contains(direct) ? [direct]
+    : host.querySelectorAll('span[data-item]:not(.text-spacer)');
+  for (const span of candidates) {
+    if (!span.textContent.trim() || !span._hitWidth) continue;
+    const left = parseFloat(span.style.left), top = parseFloat(span.style.top);
+    const height = parseFloat(span.style.fontSize), width = span._hitWidth;
+    const cos = Math.cos(span._ang), sin = Math.sin(span._ang);
+    const dx = point.x - left, dy = point.y - top;
+    const along = dx * cos + dy * sin, down = dy * cos - dx * sin;
+    const inline = Math.min(width, Math.max(0, along));
+    const distance = Math.abs(inline - along) + 3 * Math.max(0, -down, down - height);
+    if (!best || distance < best.distance) best = { span, inline, left, top, cos, sin, width, height, distance };
+  }
+  if (!best || (!allowGap && best.distance * Math.hypot(matrix.a, matrix.b) > 4)) return null;
+  const { span, inline, left, top, cos, sin, width, height } = best;
+  const node = span.firstChild;
+  const rtl = span.dir === 'rtl';
+  if (inline <= 0) return { node, offset: rtl ? node.length : 0 };
+  if (inline >= width) return { node, offset: rtl ? 0 : node.length };
+  const middle = height / 2;
+  const projected = new DOMPoint(left + inline * cos - middle * sin,
+    top + inline * sin + middle * cos).matrixTransform(matrix);
+  const caret = document.caretRangeFromPoint(projected.x, projected.y);
+  if (caret?.startContainer === node) return { node, offset: caret.startOffset };
+  const fraction = rtl ? 1 - inline / width : inline / width;
+  return { node, offset: Math.round(fraction * node.length) };
 }
 
 // 画当前页的搜索命中高亮（rect 存单位坐标）
@@ -6199,6 +6249,49 @@ function bind() {
     zoomMode.py = e.clientY;
     document.body.classList.add('zoom-pan');
   }, true);
+  let tableDrag = null;
+  const updateTableDrag = (x, y) => {
+    if (!tableDrag) return;
+    if (!tableDrag.moved && Math.hypot(x - tableDrag.x, y - tableDrag.y) < 4) return;
+    tableDrag.moved = true;
+    const page = document.elementFromPoint(x, y)?.closest('#pages .page');
+    const end = pdfTableCaret(page, x, y, true);
+    if (!end || !tableDrag.start.node.isConnected) return;
+    const { node, offset } = tableDrag.start;
+    window.getSelection().setBaseAndExtent(node, offset, end.node, end.offset);
+  };
+  let tableDragFrame = 0;
+  function drawTableDrag() {
+    tableDragFrame = 0;
+    if (!tableDrag?.cursor) return;
+    const { x, y } = tableDrag.cursor;
+    const bounds = E.viewer.getBoundingClientRect();
+    const prev = E.viewer.scrollTop;
+    const edge = 20;
+    if (x >= bounds.left && x <= bounds.right) {
+      if (y < bounds.top + edge) E.viewer.scrollTop -= Math.min(24, (bounds.top + edge - y) * 0.4);
+      if (y > bounds.bottom - edge) E.viewer.scrollTop += Math.min(24, (y - bounds.bottom + edge) * 0.4);
+    }
+    updateTableDrag(x, Math.min(bounds.bottom - 2, Math.max(bounds.top + 2, y)));
+    if (E.viewer.scrollTop !== prev) tableDragFrame = requestAnimationFrame(drawTableDrag);
+  }
+  function stopTableDrag() {
+    tableDrag = null;
+    cancelAnimationFrame(tableDragFrame);
+    tableDragFrame = 0;
+  }
+  window.addEventListener('mousemove', (e) => {
+    if (!tableDrag) return;
+    tableDrag.cursor = { x: e.clientX, y: e.clientY };
+    if (!tableDragFrame) tableDragFrame = requestAnimationFrame(drawTableDrag);
+  }, true);
+  window.addEventListener('mouseup', (e) => {
+    if (e.button !== 0) return;
+    updateTableDrag(e.clientX, e.clientY);
+    stopTableDrag();
+  }, true);
+  window.addEventListener('blur', stopTableDrag);
+
   // 文本层背景（没落在任何 span 上）按下：不许浏览器自己起选区。
   // 那一块没有任何文字，Chromium 会把选区锚点丢到文档开头，鼠标一动就从第一行
   // 一路选到光标处——用户看到的就是「圈不住，只选中前半部分」。
@@ -6208,7 +6301,13 @@ function bind() {
     if (window.Anno && Anno.state && Anno.state.tool !== 'select') return;
     if (App.state.mode === 'rich') return;
     const t = e.target;
-    if (!t || !t.classList || !t.classList.contains('textlayer')) return;
+    const layer = t?.closest?.('.textlayer');
+    if (!layer) return;
+    if (layer.classList.contains('has-text-spacers') && e.detail === 1 && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const start = pdfTableCaret(layer.closest('.page'), e.clientX, e.clientY, false);
+      if (start) tableDrag = { start, x: e.clientX, y: e.clientY, moved: false };
+      else if (t !== layer) return;
+    } else if (t !== layer) return;
     e.preventDefault();
     try { window.getSelection().removeAllRanges(); } catch (_) {}
   }, true);

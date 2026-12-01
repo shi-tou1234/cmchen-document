@@ -954,6 +954,7 @@ body.has-doc #empty-hint { display: none; }
   position: absolute; color: transparent; white-space: pre; cursor: text;
   line-height: 1; transform-origin: 0 0;
 }
+.page .textlayer .text-spacer { pointer-events: none; cursor: default; }
 .page .textlayer ::selection { background: rgba(140, 59, 46, .26); }
 body.tool-pen .textlayer, body.tool-highlight .textlayer, body.tool-line .textlayer,
 body.tool-rect .textlayer, body.tool-arrow .textlayer, body.tool-note .textlayer,

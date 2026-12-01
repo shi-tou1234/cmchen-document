@@ -47,6 +47,13 @@ async function makeDensePdf(file) {
   page.drawText('Rotated text must remain selectable', { x: 550, y: 604, size: 14, font, rotate: degrees(90) });
   const second = doc.addPage([612, 792]);
   second.drawText('Only on the second page', { x: 56, y: 740, size: 14, font });
+  const table = doc.addPage([612, 792]);
+  table.drawText('TYPE', { x: 50, y: 725, size: 14, font });
+  table.drawText('PART-1234', { x: 155, y: 725, size: 14, font });
+  table.drawText('100 kOhm', { x: 355, y: 725, size: 14, font });
+  table.drawText('TYPE', { x: 50, y: 700, size: 14, font });
+  table.drawText('PART-5678', { x: 155, y: 700, size: 14, font });
+  table.drawText('220 kOhm', { x: 355, y: 700, size: 14, font });
   fs.writeFileSync(file, await doc.save());
 }
 
@@ -191,6 +198,39 @@ async function probe(win) {
   }
   for (let i = 0; i < 30 && !copiedText; i++) await wait(30);
   push('浮动工具条复制超过 6000 字符的完整选区', copiedText.length > 6000 && copiedText.endsWith('end marker'), copiedText.length);
+  await js("App.setViewMode('page'); scrollToPage(3, true);");
+  if (await waitFor("!!document.querySelector('#page-3 .textlayer.has-text-spacers span[data-item]')", 5000)) {
+    const positions = await js(`(() => {
+      const page = App.pageEl(3);
+      const host = page.querySelector('.textlayer');
+      const bounds = host.getBoundingClientRect();
+      const scale = bounds.width / page._unit.w;
+      const viewport = page._pdfPage.getViewport({ scale: 1 });
+      const items = App.state.textCache.get(3);
+      function at(text, xFraction, baselineOffset) {
+        const item = items.find((entry) => entry.str === text);
+        const transform = pdfjsLib.Util.transform(viewport.transform, item.transform);
+        return { x: bounds.left + (transform[4] + item.width * xFraction) * scale,
+          y: bounds.top + (transform[5] + baselineOffset) * scale };
+      }
+      return { start: at('PART-1234', .01, -.3), lowerEnd: at('PART-1234', .99, -.3),
+        secondColumn: at('100 kOhm', .99, -5), gap: at('PART-1234', -.6, -5),
+        secondRow: at('PART-5678', .82, -5) };
+    })()`);
+    const cell = await drag(positions.start, positions.lowerEnd, 3);
+    push('从字形下沿拖选完整型号', cell.text.trim() === 'PART-1234', cell.text);
+    const reversed = await drag(positions.lowerEnd, positions.start, 3);
+    push('同一单元格反向拖选', reversed.text.trim() === 'PART-1234', reversed.text);
+    const across = await drag(positions.start, positions.secondColumn, 3);
+    push('横跨列间距只选择当前行', /PART-1234\s+100 kOhm/.test(across.text) && !across.text.includes('PART-5678'), across.text);
+    const twoRows = await drag(positions.start, positions.secondRow, 3);
+    push('跨行保留换行并停在第二行目标文字', twoRows.text.includes('\n') && /PART-5/.test(twoRows.text) &&
+      !twoRows.text.includes('220 kOhm'), twoRows.text);
+    const blank = await drag(positions.gap, positions.lowerEnd, 3);
+    push('远离字形的空白起拖不选整页', blank.len === 0, blank.text);
+  } else {
+    push('表格夹具包含列间距', false);
+  }
   return { checks, geo: { scale: geo.scale, count: geo.count } };
 }
 
