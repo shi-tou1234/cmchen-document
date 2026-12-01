@@ -604,6 +604,7 @@ body.has-doc #empty-hint { display: none; }
   pointer-events: none; z-index: 100; box-shadow: var(--shadow-pop);
 }
 #toast.show { opacity: 1; }
+body:has(.lb-root.is-open) #toast { z-index: 121; }
 
 /* =========================================================
    文献库

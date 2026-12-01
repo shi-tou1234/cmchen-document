@@ -274,6 +274,21 @@ const Lightbox = (function () {
     syncControls();
   }
 
+  let copying = false;
+  async function copyCurrentImage() {
+    const canvas = state.src;
+    if (!canvas || copying) return;
+    copying = true;
+    try {
+      const result = await window.pdfBridge.copyImage(canvas.toDataURL('image/png'));
+      window.App?.toast(result?.ok ? '已复制图片' : '复制图片失败');
+    } catch (_) {
+      window.App?.toast('复制图片失败');
+    } finally {
+      copying = false;
+    }
+  }
+
   function ensure() {
     if (state.root) return state.root;
     const root = document.createElement('div');
@@ -292,6 +307,7 @@ const Lightbox = (function () {
             '<button type="button" class="lb-btn lb-zoom-label" data-lb-zoom-reset aria-label="复位缩放">100%</button>' +
             '<button type="button" class="lb-btn" data-lb-zoom-in aria-label="放大">＋</button>' +
             '<button type="button" class="lb-btn" data-lb-invert aria-pressed="false" aria-label="反色显示" title="反色显示：看白底图夜里不刺眼；再点恢复原色">◐</button>' +
+            '<button type="button" class="lb-btn" data-lb-copy title="复制图片（Ctrl+C）">复制图片</button>' +
             // v9：图片标注落盘 —— 把这一块存进库里，能在标注视图里搜到 / 打标签 / 生成笔记
             '<button type="button" class="lb-btn lb-save-anno" data-lb-save-anno aria-label="存为图片标注" title="存为图片标注：保存到文献库，可搜索 / 打标签 / 生成笔记">存为标注</button>' +
             '<button type="button" class="lb-btn lb-close" data-lb-close aria-label="关闭">' +
@@ -333,6 +349,7 @@ const Lightbox = (function () {
       // 必须放宽到 Element：点在 ✕ 图标（<svg>/<path>）上时 target 是 SVGElement，
       // 不是 HTMLElement —— 以前这里写成 HTMLElement，点图标永远关不掉（v27 修）
       if (!(t instanceof Element)) return;
+      if (t.closest('[data-lb-copy]')) { copyCurrentImage(); return; }
       if (t.closest('[data-lb-save-anno]')) {
         // 图片标注落盘：把当前这张图 + 它在 PDF 里的位置交给阅读器存进库
         const src = state.src;
@@ -348,7 +365,10 @@ const Lightbox = (function () {
 
     document.addEventListener('keydown', (ev) => {
       if (!root.classList.contains('is-open')) return;
-      if (ev.key === 'Escape') { ev.preventDefault(); close(); }
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'c') {
+        ev.preventDefault();
+        copyCurrentImage();
+      } else if (ev.key === 'Escape') { ev.preventDefault(); close(); }
       else if (ev.key === 'ArrowLeft') { ev.preventDefault(); if (state.index > 0) showIndex(state.index - 1); }
       else if (ev.key === 'ArrowRight') { ev.preventDefault(); if (state.index < state.items.length - 1) showIndex(state.index + 1); }
       else if (ev.key === '+' || ev.key === '=') { ev.preventDefault(); changeScale(ZOOM_STEP); }

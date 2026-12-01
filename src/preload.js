@@ -118,6 +118,7 @@ contextBridge.exposeInMainWorld('pdfBridge', {
   onExportPagePng: (cb) => { ipcRenderer.on('export-page-png', () => cb()); },
   // 复制纯文本到系统剪贴板（v14：复制引用等）
   copyText: (text) => ipcRenderer.invoke('copy-text', { text }),
+  copyImage: (dataUrl) => ipcRenderer.invoke('copy-image', dataUrl),
   // v9：打开网页链接（笔记 Markdown 预览里的链接）
   openExternal: (url) => ipcRenderer.invoke('open-external', { url }),
   openOriginalOffice: (filePath) => ipcRenderer.invoke('open-original-office', filePath),

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, dialog, shell, clipboard, screen } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog, shell, clipboard, nativeImage, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -4125,6 +4125,18 @@ ipcMain.handle('copy-text', (_e, info) => {
   if (!text) return { ok: false, error: '没有内容' };
   try { clipboard.writeText(text); return { ok: true, text }; }
   catch (err) { return { ok: false, error: String(err && err.message ? err.message : err) }; }
+});
+
+ipcMain.handle('copy-image', (_e, dataUrl) => {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;base64,')) return { ok: false };
+  try {
+    const image = nativeImage.createFromDataURL(dataUrl);
+    if (image.isEmpty()) return { ok: false };
+    clipboard.writeImage(image);
+    return { ok: true };
+  } catch (_) {
+    return { ok: false };
+  }
 });
 
 // v20：把当前页导出成 PNG（渲染层给 dataURL，主进程只管落盘）
