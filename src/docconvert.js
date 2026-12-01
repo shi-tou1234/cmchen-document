@@ -338,24 +338,27 @@ async function convertPptx(buf) {
     // 该页引用的图片（ppt/slides/_rels/slideN.xml.rels → ../media/xxx）
     const imgs = [];
     try {
-      const relFile = zip.file('ppt/slides/_rels/slide' + (i + 1) + '.xml.rels');
+      const slideDir = path.posix.dirname(name);
+      const relFile = zip.file(path.posix.join(slideDir, '_rels', path.posix.basename(name) + '.rels'));
       const relXml = relFile ? await relFile.async('string') : '';
       const rels = {};
       const rRe = /<Relationship\b[^>]*>/g;
       let rm;
       while ((rm = rRe.exec(relXml))) {
         const a = parseAttrs(rm[0]);
-        if (a.Id && a.Target) rels[a.Id] = a.Target;
+        if (a.Id && a.Target && a.TargetMode !== 'External') rels[a.Id] = a.Target;
       }
       const seen = new Set();
-      const bRe = /<a:blip\b[^>]*r:embed="([^"]+)"/g;
+      const bRe = /<a:blip\b[^>]*>/g;
       let bm;
       while ((bm = bRe.exec(xml))) {
-        const target = rels[bm[1]];
+        const target = rels[parseAttrs(bm[0])['r:embed']];
         if (!target || seen.has(target)) continue;
         seen.add(target);
-        if (/^https?:/i.test(target)) continue;
-        const mediaPath = path.posix.normalize(path.posix.join('ppt/slides', target));
+        if (/^[a-z][a-z0-9+.-]*:|^\/\//i.test(target)) continue;
+        const mediaPath = target.startsWith('/')
+          ? path.posix.normalize(target).slice(1)
+          : path.posix.normalize(path.posix.join(slideDir, target));
         if (!zip.file(mediaPath) || mediaBytes >= 32 * 1024 * 1024) continue;
         let du = mediaCache.get(mediaPath);
         if (!du) {

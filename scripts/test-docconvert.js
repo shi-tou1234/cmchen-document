@@ -66,12 +66,12 @@ async function makePptx(file) {
     '<a:p><a:r><a:t>' + title + '</a:t></a:r></a:p>' +
     '<a:p><a:r><a:t>' + body + '</a:t></a:r></a:p>' +
     '</p:txBody></p:sp></p:spTree></p:cSld></p:sld>';
-  zip.file('ppt/slides/slide2.xml', slide('第二页', '第二页正文') +
+  zip.file('ppt/slides/slide7.xml', slide('第二页', '第二页正文') +
     '<p:pic><p:blipFill><a:blip r:embed="rId2"/></p:blipFill></p:pic>');
   zip.file('ppt/slides/slide1.xml', slide('第一页', '第一页正文'));
-  zip.file('ppt/slides/_rels/slide2.xml.rels', xmlHeader('Relationships',
+  zip.file('ppt/slides/_rels/slide7.xml.rels', xmlHeader('Relationships',
     ' xmlns="http://schemas.openxmlformats.org/package/2006/relationships"') +
-    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/>' +
+    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="/ppt/media/image1.png"/>' +
     '</Relationships>');
   zip.file('ppt/media/image1.png', PNG_1PX);
   fs.writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer' }));
@@ -211,7 +211,7 @@ function makeTxt(file) {
     ok('pptx 按 slide 编号排序', r.pages[0].title === '第一页' && r.pages[1].title === '第二页',
       r.pages.map((p) => p.title).join(' / '));
     ok('pptx 正文进入 HTML', r.pages[0].html.indexOf('第一页正文') >= 0, r.pages[0].html);
-    ok('pptx 幻灯片图片内联为 data URL', /<img src="data:image\/png;base64,/.test(r.pages[1].html), r.pages[1].html);
+    ok('pptx 非连续幻灯片编号与绝对资源路径仍能显示图片', /<img src="data:image\/png;base64,/.test(r.pages[1].html), r.pages[1].html);
     ok('pptx 抽取文本含第二页', r.pages[1].text.indexOf('第二页正文') >= 0, r.pages[1].text);
 
     // XLSX / CSV
