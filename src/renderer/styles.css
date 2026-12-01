@@ -1407,6 +1407,14 @@ body.view-page .doc-page.is-current { display: block; }
 .doc-page-body th { background: #f1eee7; font-weight: 600; position: sticky; top: 0; }
 .doc-page-body tr:nth-child(even) td { background: #faf8f4; }
 .doc-page-body .doc-sheet { font-variant-numeric: tabular-nums; }
+.doc-page-body .doc-word-center { text-align: center; }
+.doc-page-body .doc-word-right { text-align: right; }
+.doc-page-body .doc-word-justify { text-align: justify; }
+.doc-page-body .doc-word-page-break {
+  display: block; margin: 1.25em 0; border-bottom: 1px dashed #ded8ca;
+}
+.doc-page-body .doc-word-table { table-layout: fixed; overflow-wrap: anywhere; }
+.doc-page-body .doc-word-table th { position: static; }
 .doc-page-body .doc-slide {
   min-height: 720px; display: flex; flex-direction: column; justify-content: center;
   gap: 14px; padding: 36px 48px; border: 1px solid #e4dfd3; border-radius: 3px;

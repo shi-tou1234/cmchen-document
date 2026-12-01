@@ -230,7 +230,22 @@ async function readZipCoreMeta(filePath) {
 // ---------- 各格式转换 ----------
 async function convertDocx(buf) {
   const mammoth = require('mammoth');
-  const res = await mammoth.convertToHtml({ buffer: buf });
+  const align = { center: 'center', right: 'right', end: 'right', both: 'justify' };
+  const styleMap = [
+    'u => u',
+    'highlight => mark',
+    "br[type='page'] => br.doc-word-page-break:fresh",
+    'table => table.doc-word-table:fresh',
+    ...['center', 'right', 'justify'].map((name) => 'p.TroveAlign-' + name + ' => p.doc-word-' + name + ':fresh'),
+  ];
+  const res = await mammoth.convertToHtml({ buffer: buf }, {
+    styleMap,
+    transformDocument: mammoth.transforms.paragraph((p) => {
+      const alignment = Object.hasOwn(align, p.alignment) ? align[p.alignment] : '';
+      if (!alignment || p.numbering || (p.styleId && p.styleId !== 'Normal')) return p;
+      return { ...p, styleId: 'TroveAlign-' + alignment };
+    }),
+  });
   const html = clean(res.value || '');
   const text = htmlToText(html);
   return capPages([{ title: '正文', html, text }]);

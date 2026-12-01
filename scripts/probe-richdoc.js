@@ -33,6 +33,13 @@ module.exports = `(async () => {
   const bodyText = body ? body.textContent : '';
   push('docx 正文渲染出来', bodyText.indexOf('第一段加粗文字') >= 0 && bodyText.indexOf('第二段普通文字') >= 0, bodyText.slice(0, 80));
   push('docx 加粗保留为 strong', !!body && !!body.querySelector('strong'));
+  const centered = body?.querySelector('.doc-word-center');
+  push('docx 居中、下划线与重点标记保留', !!centered?.querySelector('mark u, u mark') &&
+    getComputedStyle(centered).textAlign === 'center');
+  push('docx 手动分页在阅读视图有分隔符', !!body?.querySelector('br.doc-word-page-break') &&
+    body.textContent.includes('手动分页后的段落'));
+  const wordTable = body?.querySelector('.doc-word-table');
+  push('docx 长表格单元格不撑出正文宽度', !!wordTable && wordTable.scrollWidth <= body.clientWidth + 1);
   push('docx 页眉标题来自转换结果', ($('#doc-view .doc-page-title') || {}).textContent === '正文',
     ($('#doc-view .doc-page-title') || {}).textContent);
   push('docx 携带条目引用信息', App.state.itemKey === 'itDocx' && App.state.citation.indexOf('测试 Word 文档') >= 0,

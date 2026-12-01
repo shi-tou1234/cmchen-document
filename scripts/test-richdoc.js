@@ -39,6 +39,12 @@ async function makeDocx(file) {
     '<w:body>' +
     '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>第一段加粗文字</w:t></w:r></w:p>' +
     '<w:p><w:r><w:t>第二段普通文字</w:t></w:r></w:p>' +
+    '<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:u w:val="single"/>' +
+    '<w:highlight w:val="yellow"/></w:rPr><w:t>居中重点</w:t></w:r></w:p>' +
+    '<w:p><w:r><w:br w:type="page"/><w:t>手动分页后的段落</w:t></w:r></w:p>' +
+    '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>' +
+    '<w:tr><w:tc><w:p><w:r><w:t>' + 'LongCellText'.repeat(40) + '</w:t></w:r></w:p></w:tc>' +
+    '<w:tc><w:p><w:r><w:t>第二列</w:t></w:r></w:p></w:tc></w:tr></w:tbl>' +
     '</w:body></w:document>');
   fs.writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer' }));
 }
