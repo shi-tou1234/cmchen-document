@@ -143,7 +143,7 @@ window.SelectionUI = (function () {
     const groups = rectsForRange(range);
     if (!groups.size) return null;
     return {
-      text: text.slice(0, 6000), rich, groups: [...groups.entries()],
+      text, rich, groups: [...groups.entries()],
       page: +groups.keys().next().value, color, rect,
     };
   }
@@ -177,7 +177,7 @@ window.SelectionUI = (function () {
         if (!rects.length) continue;
         Anno.addShape(page, {
           tool: 'mark', color: p.color, width: 0, rects,
-          text: p.text, comment: String(comment || '').trim(),
+          text: p.text.slice(0, 6000), comment: String(comment || '').trim(),
           ...(kind ? { kind } : {}),
         });
       }
@@ -289,7 +289,7 @@ window.SelectionUI = (function () {
         return;
       }
       const action = b.dataset.sel;
-      const text = pending.text;
+      const text = action === 'copy' ? pending.text : pending.text.slice(0, 6000);
       const page = pending.page || App.state.currentPage;
       if (action === 'copy') {
         App.copyPlainText(text);

@@ -3308,8 +3308,8 @@ function openCtxMenu(x, y, items) {
 
 // 当前页导出为 PNG
 // 当前页 PNG 数据（视图导出）：按当前旋转角输出；PDF 副本与打印仍按原方向
-App.pagePngDataUrl = function () {
-  const el = App.pageEl(App.state.currentPage);
+App.pagePngDataUrl = function (page = App.state.currentPage) {
+  const el = App.pageEl(page);
   const canvas = el && el.querySelector('canvas');
   if (!canvas || !canvas.width) return '';
   const rot = normRot(App.state.rotation);
@@ -3327,12 +3327,12 @@ App.pagePngDataUrl = function () {
   return src.toDataURL('image/png');
 };
 
-async function exportCurrentPagePng() {
+async function exportCurrentPagePng(page = App.state.currentPage) {
   if (App.state.mode === 'rich') { toast('富文档暂不支持导出页面图片'); return; }
   let dataUrl = '';
-  try { dataUrl = App.pagePngDataUrl(); } catch (e) { toast('导出失败：' + (e && e.message || e)); return; }
+  try { dataUrl = App.pagePngDataUrl(page); } catch (e) { toast('导出失败：' + (e && e.message || e)); return; }
   if (!dataUrl) { toast('当前页还没渲染出来'); return; }
-  const name = (App.state.fileName || 'page').replace(/\.pdf$/i, '') + '-p' + App.state.currentPage + '.png';
+  const name = (App.state.fileName || 'page').replace(/\.pdf$/i, '') + '-p' + page + '.png';
   const res = await window.pdfBridge.exportPagePng({ dataUrl, fileName: name });
   if (res && res.ok) { toast('已导出：' + res.path); setStatus('已导出当前页图片：' + res.path); }
   else if (res && res.canceled) setStatus('已取消导出');
@@ -3340,20 +3340,24 @@ async function exportCurrentPagePng() {
 }
 
 // 复制当前页文字
-async function copyPageText() {
-  const n = App.state.currentPage;
+async function copyPageText(n = App.state.currentPage) {
   if (App.state.mode === 'rich') {
     const el = App.pageEl(n);
     const body = el && el.querySelector('.doc-page-body');
-    const text = body ? String(body.textContent || '').replace(/\s+/g, ' ').trim() : '';
+    const text = body?.innerText.trim() || '';
     if (!text) { toast('这一页没有可选文字'); return; }
     await copyPlainText(text);
     return;
   }
   let items = [];
-  try { items = await getTextContent(n); } catch (_) {}
-  const text = (items || []).map((it) => (it && it.str) || '').join(' ').replace(/\s+/g, ' ').trim();
-  if (!text) { toast('这一页没有可选文字'); return; }
+  const doc = App.state.pdfDoc;
+  try { items = await getTextContent(n); } catch (_) {
+    if (App.state.pdfDoc === doc) toast('暂时无法读取这一页的文字');
+    return;
+  }
+  if (App.state.pdfDoc !== doc) return;
+  const text = items.map((it) => (it?.str || '') + (it?.hasEOL ? '\n' : '')).join('').trim();
+  if (!text) { toast('这一页没有可复制的文字层。扫描页需先做 OCR。'); return; }
   try {
     const r = await window.pdfBridge.copyText(text);
     if (r && r.ok) toast('已复制第 ' + n + ' 页文字');
@@ -6257,9 +6261,13 @@ function bind() {
     if (!pageEl) return;
     e.preventDefault();
     const n = +pageEl.dataset.page;
+    const selection = window.getSelection();
+    const selected = selection?.rangeCount && E.pages.contains(selection.getRangeAt(0).commonAncestorContainer)
+      ? selection.toString().trim() : '';
     openCtxMenu(e.clientX, e.clientY, [
-      { label: '复制第 ' + n + ' 页文字', run: copyPageText },
-      { label: '导出第 ' + n + ' 页为图片', run: exportCurrentPagePng },
+      ...(selected ? [{ label: '复制选中文字', run: () => copyPlainText(selected) }] : []),
+      { label: '复制第 ' + n + ' 页文字', run: () => copyPageText(n) },
+      { label: '导出第 ' + n + ' 页为图片', run: () => exportCurrentPagePng(n) },
       '-',
       { label: '放大看这一块', run: () => openRegionLightbox(pageEl, e.clientX, e.clientY) },
       { label: '复制页码', run: () => { window.pdfBridge.copyText(String(n)); toast('已复制页码 ' + n); } },
@@ -6314,7 +6322,7 @@ function bind() {
       items.push({ label: '搜索选中文字', run: () => { const box = $('search-box'); if (box) { box.value = selected.slice(0, 80); App.doSearch(box.value); } } });
       items.push('-');
     }
-    items.push({ label: '复制第 ' + n + ' 页文字', run: copyPageText });
+    items.push({ label: '复制第 ' + n + ' 页文字', run: () => copyPageText(n) });
     items.push({ label: '复制页码', run: () => { window.pdfBridge.copyText(String(n)); toast('已复制页码 ' + n); } });
     items.push('-');
     items.push({

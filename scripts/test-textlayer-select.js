@@ -19,7 +19,7 @@
  *       node_modules/electron/dist/electron.exe scripts/test-textlayer-select.js --no-sandbox
  *       建议再带一个 --user-data-dir=<临时目录>，避免碰到真实 userData。
  */
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, ipcMain } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -29,6 +29,8 @@ const RENDERER = path.join(__dirname, '..', 'src', 'renderer', 'index.html');
 const PRELOAD = path.join(__dirname, '..', 'src', 'preload.js');
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+let copiedText = '';
+ipcMain.handle('copy-text', (_event, payload) => { copiedText = payload.text; return { ok: true }; });
 
 // 学术论文常见排版：10pt 字 + 12pt 行距（行距比字号大，盒子本该互不重叠）
 async function makeDensePdf(file) {
@@ -43,6 +45,8 @@ async function makeDensePdf(file) {
     y -= 12;
   }
   page.drawText('Rotated text must remain selectable', { x: 550, y: 604, size: 14, font, rotate: degrees(90) });
+  const second = doc.addPage([612, 792]);
+  second.drawText('Only on the second page', { x: 56, y: 740, size: 14, font });
   fs.writeFileSync(file, await doc.save());
 }
 
@@ -162,6 +166,31 @@ async function probe(win) {
   })()`);
   const rotatedSelection = await drag(rotated.from, rotated.to);
   push('从旋转文字的可见字形上拖选', rotatedSelection.text.includes('Rotated text'), rotatedSelection.text);
+  await js(`(() => {
+    window.getSelection().removeAllRanges();
+    const target = document.querySelector('#page-2 .page-rot');
+    target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 200, clientY: 200 }));
+    [...document.querySelectorAll('.ctx-menu button')].find((b) => b.textContent.includes('复制第 2 页文字')).click();
+  })()`);
+  for (let i = 0; i < 30 && !copiedText; i++) await wait(30);
+  push('右键复制指定页，不使用当前页', copiedText === 'Only on the second page', copiedText.slice(0, 36));
+
+  copiedText = '';
+  await js(`(() => {
+    const span = document.createElement('span');
+    span.textContent = 'chosen text '.repeat(540) + 'end marker';
+    document.querySelector('#page-1 .textlayer').appendChild(span);
+    const range = document.createRange();
+    range.selectNodeContents(span);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+    document.getElementById('viewer').dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+  })()`);
+  if (await waitFor("!document.getElementById('sel-bar').hidden", 2000)) {
+    await js("document.querySelector('#sel-bar [data-sel=copy]').click()");
+  }
+  for (let i = 0; i < 30 && !copiedText; i++) await wait(30);
+  push('浮动工具条复制超过 6000 字符的完整选区', copiedText.length > 6000 && copiedText.endsWith('end marker'), copiedText.length);
   return { checks, geo: { scale: geo.scale, count: geo.count } };
 }
 
