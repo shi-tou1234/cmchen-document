@@ -322,16 +322,42 @@ function slideNumber(name) {
   return m ? parseInt(m[1], 10) : 0;
 }
 
-async function convertPptx(buf) {
+async function readZipRelationships(zip, part) {
+  const relPath = path.posix.join(path.posix.dirname(part), '_rels', path.posix.basename(part) + '.rels');
+  const xml = await readZipText(zip, relPath);
+  const relationships = new Map();
+  for (const [tag] of xml.matchAll(/<Relationship\b[^>]*>/g)) {
+    const { Id, Target, TargetMode } = parseAttrs(tag);
+    if (Id && Target && String(TargetMode || '').toLowerCase() !== 'external') relationships.set(Id, Target);
+  }
+  return relationships;
+}
+
+async function pptxSlidePaths(zip) {
+  const presentation = 'ppt/presentation.xml';
+  const xml = await readZipText(zip, presentation);
+  const relationships = await readZipRelationships(zip, presentation);
+  const slides = [];
+  for (const [tag] of xml.matchAll(/<(?:[\w.-]+:)?sldId\b[^>]*>/g)) {
+    const attrs = parseAttrs(tag);
+    const id = attrs['r:id'] || Object.entries(attrs).find(([name]) => name.endsWith(':id'))?.[1];
+    const target = zipResource(zip, 'ppt', relationships.get(id));
+    if (target) slides.push(target);
+  }
+  if (slides.length) return slides;
+  return Object.keys(zip.files).filter((f) => /^ppt\/slides\/slide\d+\.xml$/.test(f))
+    .sort((a, b) => slideNumber(a) - slideNumber(b));
+}
+
+async function convertPptx(buf, includeImages = true) {
   const zip = await JSZip.loadAsync(buf);
-  const names = Object.keys(zip.files).filter((f) => /^ppt\/slides\/slide\d+\.xml$/.test(f));
-  names.sort((a, b) => slideNumber(a) - slideNumber(b));
+  const names = await pptxSlidePaths(zip);
   if (!names.length) throw new Error('这个 PPTX 里没有找到幻灯片');
   const mediaCache = new Map();
   let mediaBytes = 0;
   const pages = [];
 
-  for (let i = 0; i < names.length; i++) {
+  for (let i = 0; i < names.length && i < MAX_PAGES; i++) {
     const name = names[i];
     const xml = await zip.file(name).async('string');
     const lines = [];
@@ -354,31 +380,25 @@ async function convertPptx(buf) {
       }
     }
 
+    const title = (lines[0] || ('幻灯片 ' + (i + 1))).slice(0, 120);
+    const text = lines.join('\n');
+    if (!includeImages) {
+      pages.push({ title, text });
+      continue;
+    }
+
     // 该页引用的图片（ppt/slides/_rels/slideN.xml.rels → ../media/xxx）
     const imgs = [];
     try {
       const slideDir = path.posix.dirname(name);
-      const relFile = zip.file(path.posix.join(slideDir, '_rels', path.posix.basename(name) + '.rels'));
-      const relXml = relFile ? await relFile.async('string') : '';
-      const rels = {};
-      const rRe = /<Relationship\b[^>]*>/g;
-      let rm;
-      while ((rm = rRe.exec(relXml))) {
-        const a = parseAttrs(rm[0]);
-        if (a.Id && a.Target && a.TargetMode !== 'External') rels[a.Id] = a.Target;
-      }
+      const rels = await readZipRelationships(zip, name);
       const seen = new Set();
       const bRe = /<a:blip\b[^>]*>/g;
       let bm;
       while ((bm = bRe.exec(xml))) {
-        const target = rels[parseAttrs(bm[0])['r:embed']];
-        if (!target || seen.has(target)) continue;
-        seen.add(target);
-        if (/^[a-z][a-z0-9+.-]*:|^\/\//i.test(target)) continue;
-        const mediaPath = target.startsWith('/')
-          ? path.posix.normalize(target).slice(1)
-          : path.posix.normalize(path.posix.join(slideDir, target));
-        if (!zip.file(mediaPath) || mediaBytes >= 32 * 1024 * 1024) continue;
+        const mediaPath = zipResource(zip, slideDir, rels.get(parseAttrs(bm[0])['r:embed']));
+        if (!mediaPath || seen.has(mediaPath) || mediaBytes >= 32 * 1024 * 1024) continue;
+        seen.add(mediaPath);
         let du = mediaCache.get(mediaPath);
         if (!du) {
           const mb = await zip.file(mediaPath).async('nodebuffer');
@@ -391,15 +411,14 @@ async function convertPptx(buf) {
       }
     } catch (_) { /* 图片缺失不影响文字阅读 */ }
 
-    const title = (lines[0] || ('幻灯片 ' + (i + 1))).slice(0, 120);
     const body = lines.map((ln, idx) => idx === 0
       ? '<h2>' + escapeHtml(ln) + '</h2>'
       : '<p>' + escapeHtml(ln) + '</p>').join('');
     const figs = imgs.map((src) => '<figure><img src="' + src + '" alt="幻灯片插图"></figure>').join('');
     const html = clean('<section class="doc-slide">' + body + figs + '</section>');
-    pages.push({ title, html, text: lines.join('\n') });
+    pages.push({ title, html, text });
   }
-  return capPages(pages);
+  return includeImages ? capPages(pages) : pages;
 }
 
 function odfToHtml(xml) {
@@ -500,7 +519,7 @@ async function readZipText(zip, name) {
   return f ? f.async('string') : '';
 }
 
-function epubResource(zip, baseDir, href) {
+function zipResource(zip, baseDir, href) {
   const target = String(href || '').trim().split(/[?#]/, 1)[0];
   if (!target || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(target)) return '';
   let decoded = target;
@@ -516,7 +535,7 @@ async function convertEpub(buf, includeImages = true) {
   const zip = await JSZip.loadAsync(buf);
   const container = await readZipText(zip, 'META-INF/container.xml');
   const root = /<rootfile\b[^>]*>/.exec(container);
-  const declaredOpf = root ? epubResource(zip, '.', parseAttrs(root[0])['full-path']) : '';
+  const declaredOpf = root ? zipResource(zip, '.', parseAttrs(root[0])['full-path']) : '';
   const opfPath = declaredOpf || Object.keys(zip.files).find((f) => /\.opf$/i.test(f));
   if (!opfPath) throw new Error('这个 EPUB 缺少 OPF 清单');
   const opf = await readZipText(zip, opfPath);
@@ -530,7 +549,7 @@ async function convertEpub(buf, includeImages = true) {
   const files = [];
   for (const [tag] of opf.matchAll(/<itemref\b[^>]*>/g)) {
     const href = manifest.get(parseAttrs(tag).idref);
-    const file = epubResource(zip, opfDir, href);
+    const file = zipResource(zip, opfDir, href);
     if (file) files.push(file);
   }
   if (!files.length) files.push(...Object.keys(zip.files).filter((f) => /\.x?html?$/i.test(f)).sort());
@@ -567,7 +586,7 @@ function markEpubImages(body, zip, baseDir, images) {
   return html.replace(/(<img\b[^>]*?)\s+src\s*=\s*(["'])(.*?)\2/gi, (all, head, quote, src) => {
     const href = decodeXml(src).trim();
     if (/^data:image\//i.test(href)) return all;
-    const file = epubResource(zip, baseDir, href);
+    const file = zipResource(zip, baseDir, href);
     if (!file || !IMAGE_EXTS.has(extOf(file))) return head;
     const id = images.push(file) - 1;
     return head + ' src="__EPUBIMG_' + id + '__"';
@@ -710,24 +729,7 @@ async function extractText(filePath) {
       items = [{ title: '正文', text: doc.getBody() || '' }];
     }
   } else if (ext === 'pptx') {
-    const zip = await JSZip.loadAsync(buf);
-    const names = Object.keys(zip.files).filter((f) => /^ppt\/slides\/slide\d+\.xml$/.test(f));
-    names.sort((a, b) => slideNumber(a) - slideNumber(b));
-    for (let i = 0; i < names.length; i++) {
-      const xml = await zip.file(names[i]).async('string');
-      const lines = [];
-      const pRe = /<a:p(?:\s[^>]*)?>([\s\S]*?)<\/a:p>/g;
-      let pm;
-      while ((pm = pRe.exec(xml))) {
-        const runs = [];
-        const tRe = /<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g;
-        let tm;
-        while ((tm = tRe.exec(pm[1]))) runs.push(decodeXml(tm[1]));
-        const line = runs.join('').trim();
-        if (line) lines.push(line);
-      }
-      items.push({ title: '幻灯片 ' + (i + 1), text: lines.join('\n') });
-    }
+    items = await convertPptx(buf, false);
   } else if (ext === 'xlsx' || ext === 'xls' || ext === 'ods' || ext === 'csv') {
     const XLSX = require('xlsx');
     const wb = ext === 'csv' ? XLSX.read(readTextBuffer(buf), { type: 'string' }) : XLSX.read(buf, { type: 'buffer' });

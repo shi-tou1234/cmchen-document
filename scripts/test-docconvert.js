@@ -57,18 +57,30 @@ async function makeDocx(file) {
   fs.writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer' }));
 }
 
-async function makePptx(file) {
+async function makePptx(file, withPresentation = true) {
   const zip = new JSZip();
-  const slide = (title, body) => xmlHeader('p:sld',
+  const slide = (title, body, picture = '') => xmlHeader('p:sld',
     ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"' +
     ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"') +
     '<p:cSld><p:spTree><p:sp><p:txBody>' +
     '<a:p><a:r><a:t>' + title + '</a:t></a:r></a:p>' +
     '<a:p><a:r><a:t>' + body + '</a:t></a:r></a:p>' +
-    '</p:txBody></p:sp></p:spTree></p:cSld></p:sld>';
-  zip.file('ppt/slides/slide7.xml', slide('第二页', '第二页正文') +
-    '<p:pic><p:blipFill><a:blip r:embed="rId2"/></p:blipFill></p:pic>');
-  zip.file('ppt/slides/slide1.xml', slide('第一页', '第一页正文'));
+    '</p:txBody></p:sp>' + picture + '</p:spTree></p:cSld></p:sld>';
+  zip.file('ppt/slides/slide7.xml', slide('第一页', '第一页正文',
+    '<p:pic><p:blipFill><a:blip r:embed="rId2"/></p:blipFill></p:pic>'));
+  zip.file('ppt/slides/slide1.xml', slide('第二页', '第二页正文'));
+  if (withPresentation) {
+    zip.file('ppt/slides/slide2.xml', slide('已删除', '清单中没有这一页'));
+    zip.file('ppt/presentation.xml', xmlHeader('p:presentation',
+      ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"' +
+      ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"') +
+      '<p:sldIdLst><p:sldId id="257" r:id="rId7"/><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>');
+    const type = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide';
+    zip.file('ppt/_rels/presentation.xml.rels', xmlHeader('Relationships',
+      ' xmlns="http://schemas.openxmlformats.org/package/2006/relationships"') +
+      '<Relationship Id="rId1" Type="' + type + '" Target="slides/slide1.xml"/>' +
+      '<Relationship Id="rId7" Type="' + type + '" Target="slides/slide7.xml"/></Relationships>');
+  }
   zip.file('ppt/slides/_rels/slide7.xml.rels', xmlHeader('Relationships',
     ' xmlns="http://schemas.openxmlformats.org/package/2006/relationships"') +
     '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="/ppt/media/image1.png"/>' +
@@ -227,11 +239,16 @@ function makeTxt(file) {
     await makePptx(pptx);
     r = await Doc.readDocument(pptx);
     ok('pptx 每页一张幻灯片', r.ok === true && r.pages.length === 2, String(r.pages.length));
-    ok('pptx 按 slide 编号排序', r.pages[0].title === '第一页' && r.pages[1].title === '第二页',
+    ok('pptx 按演示文稿清单顺序排列并忽略未引用的部件', r.pages[0].title === '第一页' && r.pages[1].title === '第二页',
       r.pages.map((p) => p.title).join(' / '));
     ok('pptx 正文进入 HTML', r.pages[0].html.indexOf('第一页正文') >= 0, r.pages[0].html);
-    ok('pptx 非连续幻灯片编号与绝对资源路径仍能显示图片', /<img src="data:image\/png;base64,/.test(r.pages[1].html), r.pages[1].html);
+    ok('pptx 非连续幻灯片编号与绝对资源路径仍能显示图片', /<img src="data:image\/png;base64,/.test(r.pages[0].html), r.pages[0].html);
     ok('pptx 抽取文本含第二页', r.pages[1].text.indexOf('第二页正文') >= 0, r.pages[1].text);
+    const withoutPresentation = path.join(TMP, 'no-presentation.pptx');
+    await makePptx(withoutPresentation, false);
+    const fallbackSlides = await Doc.readDocument(withoutPresentation);
+    ok('pptx 找不到演示文稿清单时按部件编号打开', fallbackSlides.pages[0].title === '第二页' &&
+      fallbackSlides.pages[1].title === '第一页');
 
     // XLSX / CSV
     const xlsx = path.join(TMP, 'sample.xlsx');
@@ -340,7 +357,9 @@ function makeTxt(file) {
     const tDocx = await Doc.extractText(docx);
     ok('extractText(docx) 有正文', tDocx.pages[0].text.indexOf('第二段普通文字') >= 0, JSON.stringify(tDocx).slice(0, 200));
     const tPptx = await Doc.extractText(pptx);
-    ok('extractText(pptx) 两页', tPptx.numPages === 2 && tPptx.pages.length === 2, String(tPptx.numPages));
+    ok('extractText(pptx) 幻灯片顺序与预览一致', tPptx.numPages === 2 && tPptx.pages[0].page === 1 &&
+      tPptx.pages[0].text.includes('第一页正文') && tPptx.pages[1].page === 2 &&
+      tPptx.pages[1].text.includes('第二页正文'), JSON.stringify(tPptx));
     const tXlsx = await Doc.extractText(xlsx);
     ok('extractText(xlsx) 两个工作表', tXlsx.numPages === 2, String(tXlsx.numPages));
     const tCsv = await Doc.extractText(csv);
@@ -348,6 +367,9 @@ function makeTxt(file) {
     const tEpub = await Doc.extractText(epub);
     const fulltext = require('../src/fulltext');
     fulltext.init(TMP);
+    const slideIndex = await fulltext.indexOne(pptx);
+    ok('PPTX 全文搜索定位重排后的实际幻灯片', slideIndex.ok && fulltext.isFresh(pptx) &&
+      fulltext.search('第一页正文').results.some((hit) => hit.path === pptx && hit.page === 1));
     const stat = fs.statSync(epub);
     fs.writeFileSync(fulltext.fileFor(epub), JSON.stringify({
       version: 1, path: epub, size: stat.size, mtimeMs: Math.round(stat.mtimeMs), pages: [{ page: 1, text: '第一章' }],

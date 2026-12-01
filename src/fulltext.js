@@ -86,6 +86,7 @@ function isFresh(pdfPath) {
   const format = docconvert.extOf(pdfPath);
   if (format === 'pdf') return entry.pages.length > 0 || entry.pdfFontResources === true;
   if (format === 'epub') return entry.epubSpine === true;
+  if (format === 'pptx') return entry.pptxSlideOrder === true;
   return true;
 }
 
@@ -152,6 +153,7 @@ async function indexFile(pdfPath, opts, generation = indexGeneration) {
       indexedAt: Date.now(), numPages: ext.numPages, pages: ext.pages, chars: ext.chars,
       pdfFontResources: format === 'pdf' || undefined,
       epubSpine: format === 'epub' || undefined,
+      pptxSlideOrder: format === 'pptx' || undefined,
     };
     writeIndex(abs, entry);
     return { ok: true, path: abs, pages: ext.pages.length, numPages: ext.numPages, chars: ext.chars, ms: Date.now() - started };
