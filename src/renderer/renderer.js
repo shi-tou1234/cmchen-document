@@ -680,7 +680,6 @@ async function loadPdf(data, fileName, smoke, meta) {
     s.bookmarks = [];
     s.bookmarksReady = null;
     searchSeq++;              // 作废上一份文档还在跑的搜索
-    pageImageCache = new Map();  // 换文档了，图片位置缓存作废
     if (window.Anno && Anno.reset) Anno.reset();  // 撤销栈不能跨文档
     $('sb-outline')._done = false;
     $('sb-thumbs')._docId = null;
@@ -818,7 +817,6 @@ function loadRichDoc(payload) {
     s.styleCache = new Map();
     s.search = { query: '', results: [], rects: new Map(), hits: [], hitIndex: -1 };
     searchSeq++;
-    pageImageCache = new Map();
     if (window.Anno && Anno.reset) Anno.reset();
     $('sb-outline')._done = false;
     $('sb-thumbs')._docId = null;
@@ -1041,7 +1039,6 @@ function closeDocument() {
   if (App.io) { try { App.io.disconnect(); } catch (_) {} }
   if (App.vo) { try { App.vo.disconnect(); } catch (_) {} }
   if (App.richVO) { try { App.richVO.disconnect(); } catch (_) {} }
-  pageImageCache = new Map();
   if (window.Anno && Anno.reset) Anno.reset();   // 撤销栈不能跨文档
   if (App.speakStop) App.speakStop();            // v9：关文档别再念上一篇
   searchSeq++;
@@ -3128,13 +3125,18 @@ async function exportAnnoNote(fmt) {
 // ---------- 看图模式：点页面里的内嵌位图，弹灯箱看原图 ----------
 // 灯箱的缩放/拖拽/捏合/翻页那套交互移植自博客站点的 markdown-image-lightbox
 // （D:\项目\博客站点\src\components\misc\Markdown.astro）。
-let pageImageCache = new Map();   // pageNum -> [{x,y,w,h}]（单位坐标，scale=1）
+const pageImageCache = new WeakMap();
 
-function getPageImages(pageNum, pdfPage) {
-  if (pageImageCache.has(pageNum)) return Promise.resolve(pageImageCache.get(pageNum));
-  return PdfImages.collect(pdfPage)
-    .then((list) => { pageImageCache.set(pageNum, list); return list; })
-    .catch(() => []);
+function getPageImages(pdfPage) {
+  let pending = pageImageCache.get(pdfPage);
+  if (!pending) {
+    pending = PdfImages.collect(pdfPage).catch(() => {
+      pageImageCache.delete(pdfPage);
+      return [];
+    });
+    pageImageCache.set(pdfPage, pending);
+  }
+  return pending;
 }
 
 // 抽不到原图时的兜底：把这一块按较高分辨率重渲染再裁出来
@@ -3264,10 +3266,10 @@ async function openImageLightbox(pageEl, clientX, clientY) {
   if (!pdfPage) return;
   const u = clientToUnit(pageEl, clientX, clientY);
   const ux = u.x, uy = u.y;
-  const images = await getPageImages(pageNum, pdfPage);
-  // 抽图是异步的（要等 PDF.js 解码）：等待期间用户可能已经按 Esc 切回阅读模式，
-  // 或双击的第二连点又发起了新请求。旧请求一律作废 ——「阅读模式绝不会莫名其妙弹灯箱」靠这条保证。
-  if (seq !== lbOpenSeq || !document.body.classList.contains('tool-image')) return;
+  const isCurrent = () => seq === lbOpenSeq && App.pageEl(pageNum) === pageEl
+    && document.body.classList.contains('tool-image');
+  const images = await getPageImages(pdfPage);
+  if (!isCurrent()) return;
   const hit = images.length ? PdfImages.findAt(images, ux, uy) : null;
 
   // 看图模式只认内嵌位图：点中图片给原图，点空白不再「局部放大」——
@@ -3293,7 +3295,7 @@ async function openImageLightbox(pageEl, clientX, clientY) {
     const targetW = Math.max(Math.round(union.w),
       Math.max.apply(null, layers.map((r) => r.natW || 0)));
     const c = await renderImageRegion(pdfPage, union, targetW);
-    if (seq !== lbOpenSeq || !document.body.classList.contains('tool-image')) return;
+    if (!isCurrent()) return;
     if (!c) { toast('这一块的图片取不出来'); return; }
     Lightbox.open({
       items: [{ canvas: c, label: '第 ' + pageNum + ' 页 · 图（' + layers.length + ' 层已合成）' }],
@@ -3303,30 +3305,29 @@ async function openImageLightbox(pageEl, clientX, clientY) {
     return;
   }
 
-  const list = images.slice(0, 12);
+  const hitIndex = images.indexOf(hit);
+  const maxItems = 12;
+  const first = Math.max(0, Math.min(hitIndex - Math.floor(maxItems / 2), images.length - maxItems));
+  const afterLast = Math.min(first + maxItems, images.length);
   const built = [];
-  for (let i = 0; i < list.length; i++) {
-    const c = await PdfImages.extract(pdfPage, list[i]) || await renderImageRegion(pdfPage, list[i]);
-    if (seq !== lbOpenSeq) return;   // 更新的请求已经接管，这轮结果全部丢弃
-    if (!c) continue;
+  for (let i = first; i < afterLast; i++) {
+    const image = images[i];
+    const canvas = await PdfImages.extract(pdfPage, image) || await renderImageRegion(pdfPage, image);
+    if (!isCurrent()) return;
+    if (!canvas) continue;
     built.push({
-      canvas: c,
-      srcIndex: i,
-      rect: list[i],
-      label: '第 ' + pageNum + ' 页 · 图 ' + (i + 1) + (list.length > 1 ? ' / ' + list.length : ''),
+      canvas,
+      rect: image,
+      label: '第 ' + pageNum + ' 页 · 图 ' + (i + 1) + (images.length > 1 ? ' / ' + images.length : ''),
     });
   }
-  if (!built.length) { toast('这一块的图片取不出来'); return; }
-  if (seq !== lbOpenSeq || !document.body.classList.contains('tool-image')) return;
-  const want = list.indexOf(hit);
-  const start = Math.max(0, built.findIndex((b) => b.srcIndex === want));
-  const item = built[start] || {};
+  const start = built.findIndex((item) => item.rect === hit);
+  if (start < 0) { toast('这一块的图片取不出来'); return; }
   Lightbox.open({
     items: built,
     index: start,
-    // 图片的位置用当前这张的矩形（翻到别张时上下文不跟着变——存的是打开时那张）
     saveCtx: {
-      path: App.state.filePath, page: pageNum, rect: item.rect || hit,
+      path: App.state.filePath, page: pageNum, rect: hit,
       text: '图片标注 · 第 ' + pageNum + ' 页',
     },
   });
@@ -3343,7 +3344,8 @@ async function openRegionLightbox(pageEl, clientX, clientY) {
   const ux = u.x, uy = u.y;
   const region = regionAround(ux, uy, pageEl._unit);
   const c = await renderImageRegion(pdfPage, region);
-  if (!c || seq !== lbOpenSeq) { if (!c) toast('这一块取不出来'); return; }
+  if (seq !== lbOpenSeq || App.pageEl(pageNum) !== pageEl) return;
+  if (!c) { toast('这一块取不出来'); return; }
   Lightbox.open({
     items: [{ canvas: c, label: '第 ' + pageNum + ' 页 · 局部放大' }],
     index: 0,

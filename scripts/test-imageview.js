@@ -19,6 +19,10 @@ async function makeFixture(target) {
   const page = doc.addPage([595, 842]);
   const img = await doc.embedPng(fs.readFileSync(ICON));
   page.drawImage(img, { x: 120, y: 420, width: 240, height: 240 });
+  const gallery = doc.addPage([595, 320]);
+  for (let i = 0; i < 13; i++) {
+    gallery.drawImage(img, { x: 30 + (i % 7) * 75, y: 230 - Math.floor(i / 7) * 75, width: 48, height: 48 });
+  }
   const bytes = await doc.save();
   fs.writeFileSync(target, bytes);
 }

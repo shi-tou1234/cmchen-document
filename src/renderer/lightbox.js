@@ -355,8 +355,9 @@ const Lightbox = (function () {
         const src = state.src;
         const ctx = state.saveCtx;
         if (!src || !ctx) { close(); return; }
+        const rect = state.items[state.index]?.rect || ctx.rect;
         close();
-        if (window.App && App.saveImageAnno) App.saveImageAnno(src, ctx);
+        if (window.App && App.saveImageAnno) App.saveImageAnno(src, { ...ctx, rect });
         return;
       }
       if (t.closest('[data-lb-close]')) { close(); return; }

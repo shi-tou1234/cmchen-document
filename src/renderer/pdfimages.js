@@ -108,14 +108,18 @@ const PdfImages = (function () {
 
   // 取 PDF.js 已经解码好的位图对象（可能还没解码完，给它一点时间）
   function getObj(page, objId, timeout) {
+    if (typeof objId !== 'string') return Promise.resolve(null);
+    const objects = objId.startsWith('g_') ? page?.commonObjs : page?.objs;
+    if (!objects) return Promise.resolve(null);
     return new Promise((resolve) => {
-      if (!page || !page.objs || objId == null) { resolve(null); return; }
-      let settled = false;
-      const done = (obj) => { if (!settled) { settled = true; resolve(obj || null); } };
-      let obj = null;
-      try { obj = page.objs.get(objId, done); } catch (_) { obj = null; }
-      if (obj) { done(obj); return; }
-      setTimeout(() => done(null), timeout || 1500);
+      const timer = setTimeout(() => resolve(null), timeout || 1500);
+      const done = (obj) => { clearTimeout(timer); resolve(obj || null); };
+      try {
+        const obj = objects.get(objId, done);
+        if (obj) done(obj);
+      } catch (_) {
+        done(null);
+      }
     });
   }
 

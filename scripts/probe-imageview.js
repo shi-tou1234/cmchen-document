@@ -108,5 +108,37 @@ module.exports = `(async () => {
     await sleep(200);
   }
 
+  App.setViewMode('page');
+  App.scrollToPage(2, false);
+  if (await waitFor(() => App.state.rendered.get(2), 8000)) {
+    const gallery = App.pageEl(2);
+    const galleryImages = await PdfImages.collect(gallery._pdfPage);
+    const last = galleryImages.at(-1);
+    const ctm = gallery.querySelector('.anno').getScreenCTM();
+    const center = new DOMPoint(last.x + last.w / 2, last.y + last.h / 2).matrixTransform(ctm);
+    const point = { clientX: center.x, clientY: center.y };
+    toolBtn.click();
+    gallery.dispatchEvent(new MouseEvent('click', { ...point, bubbles: true, cancelable: true }));
+    const openedGallery = await waitFor(() => Lightbox.isOpen(), 8000);
+    push('点第 13 张图会打开指定图片', openedGallery && cap.textContent.includes('图 13 / 13'), JSON.stringify({ caption: cap.textContent, toast: document.querySelector('#toast')?.textContent,
+      count: galleryImages.length, last, point, unit: App.clientToUnit(gallery, Math.trunc(point.clientX), Math.trunc(point.clientY)) }));
+    if (openedGallery) {
+      const previous = document.querySelector('.lb-root [data-lb-prev]');
+      previous.click();
+      const saved = App.saveImageAnno;
+      let placed;
+      try {
+        App.saveImageAnno = (_canvas, ctx) => { placed = ctx.rect; };
+        document.querySelector('.lb-root [data-lb-save-anno]').click();
+      } finally {
+        App.saveImageAnno = saved;
+      }
+      const want = galleryImages.at(-2);
+      push('翻到上一张后保存标注使用显示图片的位置', placed?.x === want.x && placed?.y === want.y, JSON.stringify(placed));
+    }
+  } else {
+    push('多图页渲染完成', false);
+  }
+
   return { checks };
 })()`;
