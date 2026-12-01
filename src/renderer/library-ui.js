@@ -5866,17 +5866,13 @@ window.LibraryUI = (function () {
       $('set-index').addEventListener('click', () => indexAll(false));
       $('set-reindex').addEventListener('click', () => indexAll(true));
       $('set-ft-clear').addEventListener('click', clearIndex);
-      // v26：原来挂在「系统」菜单里的两项，现在从设置里发起
+      // 设置 Windows 默认 PDF 阅读器
       const dflt = $('set-default-pdf');
       if (dflt) dflt.addEventListener('click', async () => {
         if (!window.pdfBridge || !window.pdfBridge.setDefaultPdfReader) return;
         const r = await window.pdfBridge.setDefaultPdfReader();
         if (r && r.action === 'copied') setSettingsStatus('程序路径已复制到剪贴板');
         else if (r && r.action === 'settings') setSettingsStatus('已打开 Windows 默认应用设置');
-      });
-      const dev = $('set-devtools');
-      if (dev) dev.addEventListener('click', () => {
-        if (window.pdfBridge && window.pdfBridge.openDevTools) window.pdfBridge.openDevTools();
       });
     }
 

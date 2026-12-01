@@ -82,7 +82,7 @@ const CONTROLS = {
   'set-fetch-proxy': 'fetch-pdf', 'set-fetch-openurl': 'fetch-pdf',
   'set-change-dir': 'move', 'set-open-dir': 'data-loc', 'set-backup': 'backup', 'set-restore': 'backup',
   'set-index': 'fulltext', 'set-reindex': 'fulltext', 'set-ft-clear': 'fulltext',
-  'set-default-pdf': 'settings', 'set-devtools': 'settings', 'set-close': 'settings',
+  'set-default-pdf': 'settings', 'set-close': 'settings',
 
   // 详情面板
   'ld-type': 'detail', 'ld-title': 'detail', 'ld-year': 'detail', 'ld-publication': 'detail',
