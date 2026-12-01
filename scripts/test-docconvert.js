@@ -95,11 +95,27 @@ async function makeOdt(file) {
   zip.file('content.xml', xmlHeader('office:document-content',
     ' xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"' +
     ' xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"' +
-    ' xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"') +
+    ' xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"' +
+    ' xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"') +
     '<office:body><office:text>' +
     '<text:h text:outline-level="1">第一章</text:h><text:p>第一章正文</text:p>' +
     '<text:h text:outline-level="1">第二章</text:h><text:p>第二章正文</text:p>' +
+    '<text:p><draw:frame><draw:image xlink:href="Pictures/figure.png"/></draw:frame></text:p>' +
+    '<text:p>插图后面的文字</text:p>' +
     '</office:text></office:body></office:document-content>');
+  zip.file('Pictures/figure.png', PNG_1PX);
+  fs.writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer' }));
+}
+
+async function makeOdp(file) {
+  const zip = new JSZip();
+  zip.file('content.xml', xmlHeader('office:document-content',
+    ' xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"' +
+    ' xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"') +
+    '<office:body><office:presentation><draw:page><draw:frame>' +
+    "<draw:image xlink:href='./Pictures/slide.png'/>" +
+    '</draw:frame></draw:page></office:presentation></office:body></office:document-content>');
+  zip.file('Pictures/slide.png', PNG_1PX);
   fs.writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer' }));
 }
 
@@ -238,6 +254,13 @@ function makeTxt(file) {
     ok('odt 页标题取标题文字', r.pages[0].title === '第一章' && r.pages[1].title === '第二章',
       r.pages.map((p) => p.title).join(' / '));
     ok('odt 正文保留', r.pages[0].html.indexOf('第一章正文') >= 0, r.pages[0].html);
+    ok('odt 保留插图和后续文字', r.pages[1].html.includes('data:image/png;base64,') &&
+      r.pages[1].text.includes('插图后面的文字'));
+    const odp = path.join(TMP, 'image-only.odp');
+    await makeOdp(odp);
+    const imageSlide = await Doc.readDocument(odp);
+    ok('odp 纯图幻灯片仍能显示', imageSlide.pages.length === 1 &&
+      imageSlide.pages[0].html.includes('data:image/png;base64,'));
 
     // EPUB
     const epub = path.join(TMP, 'sample.epub');

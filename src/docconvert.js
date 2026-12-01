@@ -415,6 +415,36 @@ function odfToHtml(xml) {
   return s;
 }
 
+async function odfPreviewHtml(xml, zip) {
+  const images = new Map();
+  let total = 0;
+  const imageTags = /<draw:image(?=\s|\/?>)[^>]*>/gi;
+  for (const [tag] of xml.matchAll(imageTags)) {
+    const href = parseAttrs(tag)['xlink:href'];
+    if (!href || images.has(href)) continue;
+    const name = path.posix.normalize(href);
+    const mime = MIME_BY_EXT[extOf(name)];
+    const part = mime && zip.file(name);
+    if (!part) continue;
+    images.set(href, '');
+    let image;
+    try { image = await part.async('nodebuffer'); } catch (_) { continue; }
+    if (!image.length || image.length > 2 * 1024 * 1024 || total + image.length > 2 * 1024 * 1024) continue;
+    images.set(href, dataUrl(image, extOf(name)));
+    total += image.length;
+  }
+  let encodedSize = 0;
+  const withImages = xml.replace(imageTags, (tag) => {
+    const src = images.get(parseAttrs(tag)['xlink:href']);
+    if (!src || encodedSize + src.length > MAX_HTML_PER_PAGE * 0.75) {
+      return '<span class="doc-truncated">（插图无法预览）</span>';
+    }
+    encodedSize += src.length;
+    return '<img src="' + src + '" alt="文档插图">';
+  });
+  return clean(odfToHtml(withImages));
+}
+
 async function convertOdf(buf, ext) {
   const zip = await JSZip.loadAsync(buf);
   const f = zip.file('content.xml');
@@ -425,15 +455,15 @@ async function convertOdf(buf, ext) {
   if (ext === 'odp') {
     const pages = [];
     const parts = xml.split(/(?=<draw:page\b)/i).filter((x) => /<draw:page\b/i.test(x));
-    parts.forEach((part, i) => {
-      const html = clean(odfToHtml(part));
+    for (const [i, part] of parts.entries()) {
+      const html = await odfPreviewHtml(part, zip);
       const text = htmlToText(html);
       const first = text.split('\n').map((x) => x.trim()).filter(Boolean)[0] || ('幻灯片 ' + (i + 1));
       pages.push({ title: first.slice(0, 120), html, text });
-    });
+    }
     return capPages(pages);
   }
-  const html = clean(odfToHtml(xml));
+  const html = await odfPreviewHtml(xml, zip);
   // ODT 没有固定页：按一级标题切章，找不到就整篇一页
   const parts = html.split(/(?=<h1[ >])/i).filter((x) => x.trim());
   if (parts.length > 1) {
