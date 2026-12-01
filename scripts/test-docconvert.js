@@ -265,6 +265,21 @@ function makeTxt(file) {
     ok('odp 纯图幻灯片仍能显示', imageSlide.pages.length === 1 &&
       imageSlide.pages[0].html.includes('data:image/png;base64,'));
 
+    // 连续 HTML 不能切断 data URL。单图可使用文档总预算，正文则留给文字。
+    const largeSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/><!--' +
+      'A'.repeat(3 * 1024 * 1024) + '--></svg>';
+    const imagePath = path.join(TMP, 'large.svg');
+    fs.writeFileSync(imagePath, largeSvg);
+    const largeImage = await Doc.readDocument(imagePath);
+    const src = 'data:image/svg+xml;base64,' + Buffer.from(largeSvg).toString('base64');
+    ok('允许大小内的单张图片使用完整 data URL', largeImage.pages[0].html.includes('src="' + src + '"'));
+    const illustrated = path.join(TMP, 'large-inline.html');
+    fs.writeFileSync(illustrated, '<p>插图前文字</p><img src="large.svg"><p>插图后文字</p>');
+    const converted = await Doc.readDocument(illustrated);
+    ok('内联大图无法放入单页时保留前后文字和说明', converted.pages[0].html.includes('插图前文字') &&
+      converted.pages[0].html.includes('插图后文字') && converted.pages[0].html.includes('插图过大，已省略') &&
+      !converted.pages[0].html.includes('data:image/svg+xml'));
+
     // EPUB
     const epub = path.join(TMP, 'sample.epub');
     await makeEpub(epub);

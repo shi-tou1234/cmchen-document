@@ -178,16 +178,35 @@ function inlineLocalImages(html, baseDir) {
   });
 }
 
-// 页数与总大小双上限：宁可截断，也不让主进程/渲染进程被一个巨型文档拖死
-function capPages(pages) {
+function limitPageHtml(html, limit) {
+  if (html.length <= limit) return html;
+  const skippedImage = '<span class="doc-truncated">（插图过大，已省略）</span>';
+  let start = 0;
+  let output = '';
+  for (const match of html.matchAll(/<img\b[^>]*>/gi)) {
+    const [image] = match;
+    const textLength = match.index - start;
+    if (output.length + textLength >= limit) break;
+    output += html.slice(start, match.index);
+    if (output.length + image.length <= limit) output += image;
+    else if (output.length + skippedImage.length <= limit) output += skippedImage;
+    start = match.index + image.length;
+  }
+  const end = Math.min(html.length, start + limit - output.length);
+  output += html.slice(start, end);
+  if (end === html.length) return output;
+  const tagStart = output.lastIndexOf('<');
+  if (tagStart > output.lastIndexOf('>')) output = output.slice(0, tagStart);
+  return output + '<p class="doc-truncated">（本页内容过长，已截断）</p>';
+}
+
+// 页数和 HTML 大小上限，避免大文件拖慢主进程和阅读区。
+function capPages(pages, pageLimit = MAX_HTML_PER_PAGE) {
   const out = [];
   let total = 0;
   for (let i = 0; i < pages.length && out.length < MAX_PAGES; i++) {
     const p = pages[i] || {};
-    let html = String(p.html == null ? '' : p.html);
-    if (html.length > MAX_HTML_PER_PAGE) {
-      html = html.slice(0, MAX_HTML_PER_PAGE) + '<p class="doc-truncated">（本页内容过长，已截断）</p>';
-    }
+    const html = limitPageHtml(String(p.html == null ? '' : p.html), pageLimit);
     if (total + html.length > MAX_HTML_TOTAL) {
       out.push({ title: '提示', html: '<p class="doc-truncated">（文档内容超过显示上限，后续内容已省略）</p>', text: '' });
       break;
@@ -620,7 +639,7 @@ function convertImage(buf, ext, fileName) {
     return capPages([{ title: fileName, html: '<p class="doc-truncated">图片超过 8 MB，暂不预览。</p>', text: '' }]);
   }
   const html = '<figure class="doc-image"><img src="' + dataUrl(buf, ext) + '" alt="' + escapeHtml(fileName) + '"></figure>';
-  return capPages([{ title: fileName, html, text: '' }]);
+  return capPages([{ title: fileName, html, text: '' }], MAX_HTML_TOTAL);
 }
 
 // ---------- 对外主入口 ----------
