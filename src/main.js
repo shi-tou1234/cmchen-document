@@ -19,6 +19,7 @@ const doiscan = require('./doiscan.js');
 const fingerprint = require('./fingerprint.js');
 const identify = require('./identify.js');
 const docconvert = require('./docconvert.js');
+const documentLoader = require('./document-loader');
 const Cite = require('./cite.js');
 const Csl = require('./csl.js');
 const Creators = require('./creators.js');
@@ -162,9 +163,9 @@ function recordPage(filePath, page, total) {
 }
 
 // 读出字节 + 附上该文件上次的页码，供渲染进程直接落到上次位置
-function readPdfPayload(filePath, extra) {
+async function readPdfPayload(filePath, extra) {
   try {
-    const buf = fs.readFileSync(filePath);
+    const buf = await fs.promises.readFile(filePath);
     return Object.assign({
       ok: true, filePath, fileName: path.basename(filePath),
       startPage: pageForPath(filePath), data: new Uint8Array(buf),
@@ -188,13 +189,13 @@ function docArgFrom(argvList) {
 // 兼容旧调用名（v11-v26 的测试/探针里出现过）
 const pdfArgFrom = docArgFrom;
 
-// 统一打开入口：PDF 读字节交给 PDF.js，其它格式在主进程转成安全 HTML。
+// 统一打开入口：PDF 异步读字节，其它格式在线程中转成安全 HTML。
 // 返回的 payload 直接经 IPC 结构化克隆到渲染层；转换失败时 ok=false。
 async function readDocPayload(filePath, extra) {
   const ext = docconvert.extOf(filePath);
   if (ext === 'pdf') return readPdfPayload(filePath, extra);
   try {
-    const doc = await docconvert.readDocument(filePath, {
+    const doc = await documentLoader.open(filePath, {
       startPage: (extra && extra.startPage) || pageForPath(filePath) || 1,
     });
     if (!doc.ok) return Object.assign({ filePath }, doc);
@@ -384,8 +385,9 @@ function createWindow(opts = {}) {
   // 这样「记住页码 / 恢复页码」能被第二次启动真正验证，而不是只测个函数。
   if (process.env.SMOKE_PDF) {
     const pdfPath = process.env.SMOKE_PDF;
-    win.webContents.once('did-finish-load', () => {
-      const payload = readPdfPayload(pdfPath, { smoke: !process.env.SMOKE_SHOT });
+    win.webContents.once('did-finish-load', async () => {
+      const payload = await readPdfPayload(pdfPath, { smoke: !process.env.SMOKE_SHOT });
+      if (!win || win.isDestroyed()) return;
       if (!payload.ok) {
         console.error('[smoke] read failed: ' + payload.error);
         app.exit(1);
@@ -4397,7 +4399,8 @@ app.whenReady().then(() => {
     win.webContents.once('did-finish-load', async () => {
       // 探针自带文档：先把 PDF 投给渲染层（不带 smoke 标记，避免冒烟自退出抢跑）
       if (process.env.PDFREADER_PROBE_PDF) {
-        const payload = readPdfPayload(process.env.PDFREADER_PROBE_PDF);
+        const payload = await readPdfPayload(process.env.PDFREADER_PROBE_PDF);
+        if (!win || win.isDestroyed()) return;
         if (payload.ok) win.webContents.send('pdf-opened', payload);
         else console.error('[probe] open failed: ' + payload.error);
       }
@@ -4487,4 +4490,7 @@ app.on('window-all-closed', () => {
 });
 
 // 索引 worker 是常驻线程，退出前显式收掉，别让它拖住进程
-app.on('will-quit', () => { try { search.stop(); } catch (_) {} });
+app.on('will-quit', () => {
+  try { search.stop(); } catch (_) {}
+  documentLoader.stop();
+});

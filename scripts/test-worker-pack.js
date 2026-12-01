@@ -33,11 +33,13 @@ const MAIN_SRC = `'use strict';
 const { app } = require('electron');
 const path = require('path');
 const { Worker } = require('worker_threads');
+const { once } = require('events');
 app.disableHardwareAcceleration();
 function done(obj) { console.log('RESULT ' + JSON.stringify(obj)); }
 app.whenReady().then(async () => {
   const [asarPath, dataDir, txt] = process.argv.slice(2);
   let w = null;
+  let documentWorker = null;
   const wait = new Map();
   let seq = 0;
   const call = (cmd, ...args) => new Promise((res, rej) => {
@@ -61,11 +63,18 @@ app.whenReady().then(async () => {
     const ping = await call('ping');
     const idx = await call('indexFile', txt, {});
     const found = await call('search', 'asarneedle');
-    done({ ping, idx, found });
+    documentWorker = new Worker(path.join(asarPath, 'src', 'document-loader.js'));
+    const [ready] = await once(documentWorker, 'message');
+    if (!ready.ready) throw new Error('文档线程没有就绪');
+    const converted = once(documentWorker, 'message');
+    documentWorker.postMessage({ id: 1, filePath: txt });
+    const [convertedResult] = await converted;
+    done({ ping, idx, found, convertedResult });
   } catch (e) {
     done({ fatal: String((e && e.message) || e) });
   } finally {
     try { if (w) w.terminate(); } catch (_) {}
+    if (documentWorker) documentWorker.terminate();
     app.quit();
   }
 });
@@ -114,6 +123,9 @@ function main() {
       ok('ping 指向传入的数据目录', !!(res.ping && res.ping.ok && String(res.ping.dir) === path.join(dataDir, 'fulltext')),
         String(JSON.stringify(res.ping)));
       ok('能从 asar 里的 fulltext 建索引', !!(res.idx && res.idx.ok), String(JSON.stringify(res.idx)).slice(0, 300));
+      const converted = res.convertedResult;
+      ok('asar 内的文档线程能转换文件', converted && converted.id === 1 &&
+        converted.document?.pages[0]?.text.includes('asarneedle'), JSON.stringify(converted));
       const found = res.found || {};
       const hit = (found.results || [])[0] || null;
       ok('搜索命中刚索引的文件', !!(hit && String(hit.path) === String(txt)), String(JSON.stringify(found)).slice(0, 300));
