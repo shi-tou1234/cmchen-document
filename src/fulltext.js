@@ -12,6 +12,7 @@ const crypto = require('crypto');
 const docconvert = require('./docconvert.js');
 const query = require('./query.js');
 const { atomicWrite } = require('./atomic-file');
+const pdfFontResources = require('./pdf-font-resources');
 
 const VERSION = 1;
 const MAX_CHARS_PER_PAGE = 200000;
@@ -81,7 +82,8 @@ function isFresh(pdfPath) {
   const st = statOf(pdfPath);
   if (!st) return false;
   const entry = readIndex(pdfPath);
-  return !!(entry && entry.size === st.size && entry.mtimeMs === st.mtimeMs && !entry.error);
+  if (!entry || entry.size !== st.size || entry.mtimeMs !== st.mtimeMs || entry.error) return false;
+  return docconvert.extOf(pdfPath) !== 'pdf' || entry.pages.length > 0 || entry.pdfFontResources === true;
 }
 
 async function extractPages(pdfPath) {
@@ -94,6 +96,7 @@ async function extractPages(pdfPath) {
   const data = new Uint8Array(fs.readFileSync(pdfPath));
   const doc = await pdfjs.getDocument({
     data,
+    ...pdfFontResources,
     useWorkerFetch: false,
     isEvalSupported: false,
     disableFontFace: true,
@@ -143,6 +146,7 @@ async function indexFile(pdfPath, opts, generation = indexGeneration) {
     const entry = {
       version: VERSION, path: abs, size: st.size, mtimeMs: st.mtimeMs,
       indexedAt: Date.now(), numPages: ext.numPages, pages: ext.pages, chars: ext.chars,
+      pdfFontResources: docconvert.extOf(abs) === 'pdf' || undefined,
     };
     writeIndex(abs, entry);
     return { ok: true, path: abs, pages: ext.pages.length, numPages: ext.numPages, chars: ext.chars, ms: Date.now() - started };

@@ -12,6 +12,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const pdfFontResources = require('./pdf-font-resources');
 
 let pdfjs = null;
 function lib() {
@@ -39,6 +40,7 @@ async function openDoc(filePath) {
   const data = new Uint8Array(fs.readFileSync(filePath));
   const task = p.getDocument({
     data,
+    ...pdfFontResources,
     useWorkerFetch: false,
     isEvalSupported: false,
     disableFontFace: true,

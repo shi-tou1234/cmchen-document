@@ -5,6 +5,16 @@ if (window.pdfjsLib) {
   window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdfjs/pdf.worker.min.js';
 }
 
+function pdfDocumentOptions(data) {
+  const assets = new URL('../../node_modules/pdfjs-dist/', document.baseURI);
+  return {
+    data,
+    cMapUrl: new URL('cmaps/', assets).href,
+    cMapPacked: true,
+    standardFontDataUrl: new URL('standard_fonts/', assets).href,
+  };
+}
+
 const $ = (id) => document.getElementById(id);
 
 // 工具快捷键（v18：工具常驻一排，顺手给每个工具一个字母键）
@@ -617,7 +627,7 @@ async function loadPdf(data, fileName, smoke, meta) {
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
     // PDF.js 会把传入 data 的底层 ArrayBuffer 转移给 worker，转移后原数组变成 detached。
     // 「导出副本」还要在主线程拿原始字节，所以传给 pdfjs 一份副本，bytes 自己留着。
-    const task = window.pdfjsLib.getDocument({ data: bytes.slice() });
+    const task = window.pdfjsLib.getDocument(pdfDocumentOptions(bytes.slice()));
     const pdfDoc = await task.promise;
     // 已经有更新的载入开始了：这份文档直接丢弃，别去 destroy 新文档
     if (my !== loadSeq) { try { await pdfDoc.destroy(); } catch (_) {} return; }
@@ -4526,7 +4536,7 @@ async function loadRefDoc(path, name, opts) {
   }
   const bytes = payload.data instanceof Uint8Array ? payload.data : new Uint8Array(payload.data);
   let doc = null;
-  try { doc = await window.pdfjsLib.getDocument({ data: bytes.slice() }).promise; }
+  try { doc = await window.pdfjsLib.getDocument(pdfDocumentOptions(bytes.slice())).promise; }
   catch (_) {
     if (my === refLoadSeq) { toast('对照文献解析失败'); clearRefDoc(); }
     return false;
