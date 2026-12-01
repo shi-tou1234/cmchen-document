@@ -481,93 +481,91 @@ async function readZipText(zip, name) {
   return f ? f.async('string') : '';
 }
 
-async function convertEpub(buf) {
+function epubResource(zip, baseDir, href) {
+  const target = String(href || '').trim().split(/[?#]/, 1)[0];
+  if (!target || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(target)) return '';
+  let decoded = target;
+  try { decoded = decodeURIComponent(target); } catch (_) {}
+  for (const entry of [decoded, target]) {
+    const file = entry.startsWith('/') ? path.posix.normalize(entry).slice(1) : path.posix.join(baseDir, entry);
+    if (zip.file(file)) return file;
+  }
+  return '';
+}
+
+async function convertEpub(buf, includeImages = true) {
   const zip = await JSZip.loadAsync(buf);
   const container = await readZipText(zip, 'META-INF/container.xml');
-  let opfPath = '';
-  const rootM = /<rootfile\b[^>]*>/.exec(container);
-  if (rootM) opfPath = parseAttrs(rootM[0])['full-path'] || '';
-  if (!opfPath) {
-    const found = Object.keys(zip.files).find((f) => /\.opf$/i.test(f));
-    if (found) opfPath = found;
-  }
+  const root = /<rootfile\b[^>]*>/.exec(container);
+  const declaredOpf = root ? epubResource(zip, '.', parseAttrs(root[0])['full-path']) : '';
+  const opfPath = declaredOpf || Object.keys(zip.files).find((f) => /\.opf$/i.test(f));
   if (!opfPath) throw new Error('这个 EPUB 缺少 OPF 清单');
   const opf = await readZipText(zip, opfPath);
   const opfDir = path.posix.dirname(opfPath);
 
-  const manifest = {};
-  const itemRe = /<item\b[^>]*>/g;
-  let im;
-  while ((im = itemRe.exec(opf))) {
-    const a = parseAttrs(im[0]);
-    if (a.id && a.href) manifest[a.id] = { href: a.href, type: a['media-type'] || '' };
+  const manifest = new Map();
+  for (const [tag] of opf.matchAll(/<item\b[^>]*>/g)) {
+    const { id, href } = parseAttrs(tag);
+    if (id && href) manifest.set(id, href);
   }
-  const spine = [];
-  const refRe = /<itemref\b[^>]*>/g;
-  let rm;
-  while ((rm = refRe.exec(opf))) {
-    const id = parseAttrs(rm[0]).idref;
-    if (id && manifest[id]) spine.push(manifest[id]);
+  const files = [];
+  for (const [tag] of opf.matchAll(/<itemref\b[^>]*>/g)) {
+    const href = manifest.get(parseAttrs(tag).idref);
+    const file = epubResource(zip, opfDir, href);
+    if (file) files.push(file);
   }
-  let docs = spine;
-  if (!docs.length) {
-    docs = Object.keys(zip.files)
-      .filter((f) => /\.(x?html?|htm)$/i.test(f))
-      .sort()
-      .map((f) => ({ href: path.posix.relative(opfDir, f) || f, type: 'application/xhtml+xml' }));
-  }
+  if (!files.length) files.push(...Object.keys(zip.files).filter((f) => /\.x?html?$/i.test(f)).sort());
 
   const pages = [];
-  for (let i = 0; i < docs.length && pages.length < MAX_PAGES; i++) {
-    const href = String(docs[i].href || '').split('#')[0];
-    if (!href) continue;
-    const file = path.posix.normalize(path.posix.join(opfDir, href));
+  for (const file of files) {
+    if (pages.length >= MAX_PAGES) break;
     const raw = await readZipText(zip, file);
     if (!raw) continue;
-    const bodyM = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(raw);
-    let inner = bodyM ? bodyM[1] : raw;
-    inner = inlineZipImages(inner, zip, path.posix.dirname(file));
+    const { body } = readHtmlBody(raw);
+    const images = [];
+    const inner = markEpubImages(body, zip, path.posix.dirname(file), images);
     const html = clean(inner);
     const text = htmlToText(html);
-    if (!text && !/<img\b/i.test(html)) continue;
-    let title = '';
-    const hM = /<h[1-2]\b[^>]*>([\s\S]*?)<\/h[1-2]>/i.exec(inner);
-    if (hM) title = htmlToText(hM[1]);
-    if (!title) title = (text.split('\n').map((x) => x.trim()).filter(Boolean)[0] || ('第 ' + (i + 1) + ' 章')).slice(0, 120);
-    pages.push({ title, html, text });
+    const hasImage = /<img\b[^>]*\bsrc="(?:__EPUBIMG_\d+__|data:image\/)/i.test(html);
+    if (!text && !hasImage) continue;
+    const heading = /<h[1-2]\b[^>]*>([\s\S]*?)<\/h[1-2]>/i.exec(inner);
+    const title = (heading && htmlToText(heading[1])) ||
+      (text.split('\n').find((line) => line.trim()) || ('第 ' + (pages.length + 1) + ' 章')).slice(0, 120);
+    pages.push({ title, html: includeImages ? await materializeEpubImages(html, zip, images) : '', text });
   }
   if (!pages.length) throw new Error('这个 EPUB 没有可显示的正文章节');
-  return capPages(pages);
+  return includeImages ? capPages(pages) : pages;
 }
 
-// EPUB 内部图片：路径相对当前章节，读 zip 并内联
-function inlineZipImages(html, zip, baseDir) {
-  return String(html).replace(/(<img\b[^>]*?\bsrc\s*=\s*)(["'])(.*?)\2/gi, (all, head, quote, src) => {
-    const s = String(src || '').trim();
-    if (!s || /^(data:|https?:|#|\/\/)/i.test(s)) return all;
-    let rel;
-    try { rel = decodeURIComponent(s.split(/[?#]/)[0]); } catch (_) { rel = s.split(/[?#]/)[0]; }
-    const file = path.posix.normalize(path.posix.join(baseDir, rel));
-    if (!zip.file(file)) return all;
-    return head + quote + '__EPUBIMG:' + file + quote;
+function markEpubImages(body, zip, baseDir, images) {
+  // EPUB 封面经常只用 SVG 包住一张 JPEG 或 PNG。
+  const wrappedImage = /<svg\b[^>]*>\s*(?:<title\b[^>]*>[\s\S]*?<\/title>\s*)?(<image\b[^>]*>)(?:\s*<\/image>)?\s*<\/svg>/gi;
+  const html = body.replace(wrappedImage, (svg, tag) => {
+    const attrs = parseAttrs(tag);
+    const href = attrs['xlink:href'] || attrs.href;
+    return href ? '<img src="' + escapeHtml(href) + '" alt="封面">' : svg;
+  });
+  return html.replace(/(<img\b[^>]*?)\s+src\s*=\s*(["'])(.*?)\2/gi, (all, head, quote, src) => {
+    const href = decodeXml(src).trim();
+    if (/^data:image\//i.test(href)) return all;
+    const file = epubResource(zip, baseDir, href);
+    if (!file || !IMAGE_EXTS.has(extOf(file))) return head;
+    const id = images.push(file) - 1;
+    return head + ' src="__EPUBIMG_' + id + '__"';
   });
 }
 
-// 上面的占位符在异步阶段替换（正则回调不能 await）
-async function materializeEpubImages(html, zip) {
-  const re = /__EPUBIMG:([^"']+)/g;
-  const seen = {};
-  let m;
-  while ((m = re.exec(html))) seen[m[1]] = true;
-  for (const file of Object.keys(seen)) {
+async function materializeEpubImages(html, zip, files) {
+  const urls = [];
+  for (const file of files) {
+    let url = '';
     try {
-      const b = await zip.file(file).async('nodebuffer');
-      if (b.length <= MAX_IMAGE_BYTES) {
-        html = html.split('__EPUBIMG:' + file).join(dataUrl(b, extOf(file)));
-      }
+      const bytes = await zip.file(file).async('nodebuffer');
+      if (bytes.length <= MAX_IMAGE_BYTES) url = dataUrl(bytes, extOf(file));
     } catch (_) {}
+    urls.push(url);
   }
-  return html;
+  return html.replace(/\bsrc="__EPUBIMG_(\d+)__"/g, (_, i) => urls[i] ? 'src="' + urls[i] + '"' : '');
 }
 
 async function convertMarkdown(buf, filePath) {
@@ -650,10 +648,8 @@ async function readDocument(filePath, opts) {
   else if (ext === 'xlsx' || ext === 'xls' || ext === 'ods' || ext === 'csv') pages = convertXlsx(buf, ext);
   else if (ext === 'pptx') pages = await convertPptx(buf);
   else if (ext === 'odt' || ext === 'odp') pages = await convertOdf(buf, ext);
-  else if (ext === 'epub') {
-    // EPUB 图片占位符需要异步替换，转换函数内部已拆成两步
-    pages = await convertEpubAsync(buf);
-  } else if (ext === 'md' || ext === 'markdown') pages = await convertMarkdown(buf, abs);
+  else if (ext === 'epub') pages = await convertEpub(buf);
+  else if (ext === 'md' || ext === 'markdown') pages = await convertMarkdown(buf, abs);
   else if (ext === 'html' || ext === 'htm') pages = renderHtmlDocument(readTextBuffer(buf), abs);
   else if (IMAGE_EXTS.has(ext)) pages = convertImage(buf, ext, path.basename(abs));
   else if (PLAIN_EXTS.has(ext)) pages = convertPlain(buf, ext);
@@ -671,14 +667,6 @@ async function readDocument(filePath, opts) {
     ext, format: labelFor(abs), pages, startPage,
     title: titleFromPath(abs),
   };
-}
-
-// EPUB 的图片占位符替换需要 zip 句柄，包一层保持 readDocument 简洁
-async function convertEpubAsync(buf) {
-  const zip = await JSZip.loadAsync(buf);
-  const pages = await convertEpub(buf);
-  for (const p of pages) p.html = await materializeEpubImages(p.html, zip);
-  return pages;
 }
 
 // 全文索引用：只抽文本，不生成 HTML（比完整转换省内存）。
@@ -739,40 +727,7 @@ async function extractText(filePath) {
       items = parts.map((part, i) => ({ title: '幻灯片 ' + (i + 1), text: htmlToText(clean(odfToHtml(part))) }));
     } else items = [{ title: '正文', text }];
   } else if (ext === 'epub') {
-    const zip = await JSZip.loadAsync(buf);
-    const container = await readZipText(zip, 'META-INF/container.xml');
-    let opfPath = '';
-    const rootM = /<rootfile\b[^>]*>/.exec(container);
-    if (rootM) opfPath = parseAttrs(rootM[0])['full-path'] || '';
-    if (!opfPath) {
-      const found = Object.keys(zip.files).find((f) => /\.opf$/i.test(f));
-      if (found) opfPath = found;
-    }
-    if (!opfPath) throw new Error('EPUB 缺少 OPF');
-    const opf = await readZipText(zip, opfPath);
-    const opfDir = path.posix.dirname(opfPath);
-    const manifest = {};
-    const itemRe = /<item\b[^>]*>/g;
-    let im;
-    while ((im = itemRe.exec(opf))) {
-      const a = parseAttrs(im[0]);
-      if (a.id && a.href) manifest[a.id] = a.href;
-    }
-    const files = [];
-    const refRe = /<itemref\b[^>]*>/g;
-    let rm;
-    while ((rm = refRe.exec(opf))) {
-      const id = parseAttrs(rm[0]).idref;
-      if (id && manifest[id]) files.push(path.posix.normalize(path.posix.join(opfDir, manifest[id].split('#')[0])));
-    }
-    if (!files.length) files.push(...Object.keys(zip.files).filter((f) => /\.x?html?$/i.test(f)).sort());
-    for (let i = 0; i < files.length; i++) {
-      const raw = await readZipText(zip, files[i]);
-      if (!raw) continue;
-      const bodyM = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(raw);
-      const text = htmlToText(clean(bodyM ? bodyM[1] : raw));
-      if (text) items.push({ title: '第 ' + (i + 1) + ' 章', text });
-    }
+    items = await convertEpub(buf, false);
   } else if (ext === 'md' || ext === 'markdown') {
     const marked = require('marked');
     const html = marked.parse(readTextBuffer(buf), { gfm: true, headerIds: false, mangle: false });

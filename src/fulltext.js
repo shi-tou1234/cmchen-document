@@ -83,7 +83,10 @@ function isFresh(pdfPath) {
   if (!st) return false;
   const entry = readIndex(pdfPath);
   if (!entry || entry.size !== st.size || entry.mtimeMs !== st.mtimeMs || entry.error) return false;
-  return docconvert.extOf(pdfPath) !== 'pdf' || entry.pages.length > 0 || entry.pdfFontResources === true;
+  const format = docconvert.extOf(pdfPath);
+  if (format === 'pdf') return entry.pages.length > 0 || entry.pdfFontResources === true;
+  if (format === 'epub') return entry.epubSpine === true;
+  return true;
 }
 
 async function extractPages(pdfPath) {
@@ -143,10 +146,12 @@ async function indexFile(pdfPath, opts, generation = indexGeneration) {
   try {
     const ext = await extractPages(abs);
     if (generation !== indexGeneration) return canceled;
+    const format = docconvert.extOf(abs);
     const entry = {
       version: VERSION, path: abs, size: st.size, mtimeMs: st.mtimeMs,
       indexedAt: Date.now(), numPages: ext.numPages, pages: ext.pages, chars: ext.chars,
-      pdfFontResources: docconvert.extOf(abs) === 'pdf' || undefined,
+      pdfFontResources: format === 'pdf' || undefined,
+      epubSpine: format === 'epub' || undefined,
     };
     writeIndex(abs, entry);
     return { ok: true, path: abs, pages: ext.pages.length, numPages: ext.numPages, chars: ext.chars, ms: Date.now() - started };

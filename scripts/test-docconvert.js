@@ -129,9 +129,10 @@ async function makeEpub(file) {
     ' xmlns="http://www.idpf.org/2007/opf"') +
     '<manifest>' +
     '<item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>' +
-    '<item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/>' +
+    '<item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>' +
+    '<item id="c2" href="ch%202.xhtml" media-type="application/xhtml+xml"/>' +
     '<item id="img" href="images/pic.png" media-type="image/png"/>' +
-    '</manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>');
+    '</manifest><spine><itemref idref="c1"/><itemref idref="cover"/><itemref idref="c2"/></spine></package>');
   zip.file('OEBPS/ch1.xhtml', xmlHeader('html', ' xmlns="http://www.w3.org/1999/xhtml"') +
     '<head><title>第一章</title></head><body>' +
     '<h1>第一章 开始</h1><p>第一章正文</p>' +
@@ -139,7 +140,9 @@ async function makeEpub(file) {
     '<p><img src="https://evil.example/x.png" alt="远程图"/></p>' +
     '<script>alert(1)</script>' +
     '</body></html>');
-  zip.file('OEBPS/ch2.xhtml', xmlHeader('html', ' xmlns="http://www.w3.org/1999/xhtml"') +
+  zip.file('OEBPS/cover.xhtml', '<html><body><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">' +
+    '<image xlink:href="images/pic.png" width="100" height="100"/></svg></body></html>');
+  zip.file('OEBPS/ch 2.xhtml', xmlHeader('html', ' xmlns="http://www.w3.org/1999/xhtml"') +
     '<head><title>第二章</title></head><body><h1>第二章 继续</h1>' +
     '<p onclick="alert(2)">第二章正文</p></body></html>');
   zip.file('OEBPS/images/pic.png', PNG_1PX);
@@ -266,13 +269,14 @@ function makeTxt(file) {
     const epub = path.join(TMP, 'sample.epub');
     await makeEpub(epub);
     r = await Doc.readDocument(epub);
-    ok('epub 每章一页', r.ok === true && r.pages.length === 2, String(r.pages.length));
+    ok('epub 目录保留图片封面与含编码文件名的章节', r.ok === true && r.pages.length === 3, String(r.pages.length));
     ok('epub 页标题取 h1', r.pages[0].title === '第一章 开始', r.pages[0].title);
     ok('epub 章节图片内联为 data URL', /<img src="data:image\/png;base64,/.test(r.pages[0].html), r.pages[0].html);
     ok('epub 远程图片被剥离', r.pages[0].html.indexOf('evil.example') < 0, r.pages[0].html);
     ok('epub 脚本被剥离', r.pages[0].html.indexOf('<script') < 0 && r.pages[0].html.indexOf('alert(1)') < 0, r.pages[0].html);
-    ok('epub 事件属性被剥离', r.pages[1].html.indexOf('onclick') < 0, r.pages[1].html);
-    ok('epub 文本抽取含第二章', r.pages[1].text.indexOf('第二章正文') >= 0, r.pages[1].text);
+    ok('epub SVG 封面可显示其中的内嵌图片', /<img src="data:image\/png;base64,/.test(r.pages[1]?.html || ''));
+    ok('epub 事件属性被剥离', r.pages[2] && r.pages[2].html.indexOf('onclick') < 0, r.pages[2]?.html);
+    ok('epub 文本抽取含第二章', r.pages[2]?.text.includes('第二章正文'), r.pages[2]?.text);
 
     // Markdown
     const md = path.join(TMP, 'sample.md');
@@ -327,7 +331,18 @@ function makeTxt(file) {
     const tCsv = await Doc.extractText(csv);
     ok('extractText(csv) 中文正确', tCsv.pages[0].text.indexOf('王五') >= 0, tCsv.pages[0].text);
     const tEpub = await Doc.extractText(epub);
-    ok('extractText(epub) 两章', tEpub.pages.length === 2, String(tEpub.pages.length));
+    const fulltext = require('../src/fulltext');
+    fulltext.init(TMP);
+    const stat = fs.statSync(epub);
+    fs.writeFileSync(fulltext.fileFor(epub), JSON.stringify({
+      version: 1, path: epub, size: stat.size, mtimeMs: Math.round(stat.mtimeMs), pages: [{ page: 1, text: '第一章' }],
+    }));
+    ok('旧 EPUB 索引会被标为待重建', !fulltext.isFresh(epub));
+    const rebuilt = await fulltext.indexOne(epub);
+    ok('重建后 EPUB 搜索命中实际页码', rebuilt.ok && fulltext.isFresh(epub) &&
+      fulltext.search('第二章正文').results.some((hit) => hit.page === 3));
+    ok('extractText(epub) 两章，跳过封面文字且命中页码对齐', tEpub.pages.length === 2 &&
+      tEpub.numPages === 3 && tEpub.pages[1].page === 3 && tEpub.pages[1].text.includes('第二章正文'), JSON.stringify(tEpub));
     const tMd = await Doc.extractText(md);
     ok('extractText(md) 去掉标记', tMd.pages[0].text.indexOf('第一段') >= 0 && tMd.pages[0].text.indexOf('# 第一部分') < 0,
       tMd.pages[0].text.slice(0, 80));
