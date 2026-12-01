@@ -3139,7 +3139,7 @@ function getPageImages(pdfPage) {
   return pending;
 }
 
-// 抽不到原图时的兜底：把这一块按较高分辨率重渲染再裁出来
+// 抽不到原图时的兜底：把这一块按较高分辨率渲染到局部画布
 // （矢量手写/插图不是位图时走这条：矢量重渲染是清晰的，放大不糊）
 // targetW：期望的像素宽度（多层合成时传各层原始像素宽，保证合成图不比原图糊）
 async function renderImageRegion(pdfPage, rect, targetW) {
@@ -3149,26 +3149,27 @@ async function renderImageRegion(pdfPage, rect, targetW) {
     let scale;
     if (targetW && targetW > 0) scale = Math.min(8, targetW / Math.max(1, rect.w));
     else scale = Math.min(5, Math.max(2, 1200 / Math.max(1, rect.w)));
-    const cap = Math.sqrt(12e6 / (pw * ph));   // 整页渲染别超过 ~1200 万像素
+    const cap = Math.sqrt(12e6 / (pw * ph));
     if (scale > cap) scale = cap;
     if (!(scale > 0)) scale = 1;
-    const big = pdfPage.getViewport({ scale });
+    const viewport = pdfPage.getViewport({ scale });
+    const left = Math.round(rect.x * scale);
+    const top = Math.round(rect.y * scale);
     const canvas = document.createElement('canvas');
-    canvas.width = Math.ceil(big.width);
-    canvas.height = Math.ceil(big.height);
+    canvas.width = Math.max(1, Math.round(rect.w * scale));
+    canvas.height = Math.max(1, Math.round(rect.h * scale));
     const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    await pdfPage.render({ canvasContext: ctx, viewport: big }).promise;
-    const out = document.createElement('canvas');
-    out.width = Math.max(1, Math.round(rect.w * scale));
-    out.height = Math.max(1, Math.round(rect.h * scale));
-    out.getContext('2d').drawImage(
-      canvas,
-      Math.round(rect.x * scale), Math.round(rect.y * scale), out.width, out.height,
-      0, 0, out.width, out.height,
-    );
-    return out;
+    // 边缘的区域可能伸出页面，保留页面外的透明像素。
+    ctx.beginPath();
+    ctx.rect(-left, -top, Math.ceil(viewport.width), Math.ceil(viewport.height));
+    ctx.clip();
+    ctx.beginPath();
+    await pdfPage.render({
+      canvasContext: ctx,
+      viewport,
+      transform: [1, 0, 0, 1, -left, -top],
+    }).promise;
+    return canvas;
   } catch (_) {
     return null;
   }

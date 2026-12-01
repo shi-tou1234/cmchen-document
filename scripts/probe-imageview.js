@@ -140,6 +140,32 @@ module.exports = `(async () => {
     push('多图页渲染完成', false);
   }
 
+  const cropRect = { x: rect.x + 25, y: rect.y + 33, w: 86, h: 97 };
+  const viewport = page.getViewport({ scale: 1 });
+  const reference = document.createElement('canvas');
+  reference.width = Math.ceil(viewport.width);
+  reference.height = Math.ceil(viewport.height);
+  const referenceCtx = reference.getContext('2d');
+  await page.render({ canvasContext: referenceCtx, viewport }).promise;
+  const getPixels = (ctx, x, y, w, h) => ctx.getImageData(x, y, w, h).data;
+  const expected = getPixels(referenceCtx, cropRect.x, cropRect.y, cropRect.w, cropRect.h);
+  let paintPixels = 0;
+  const clippingPage = {
+    getViewport: (opts) => page.getViewport(opts),
+    render: (opts) => {
+      const canvas = opts.canvasContext.canvas;
+      paintPixels = canvas.width * canvas.height;
+      return page.render(opts);
+    },
+  };
+  const crop = await renderImageRegion(clippingPage, cropRect, cropRect.w);
+  const actual = getPixels(crop.getContext('2d'), 0, 0, crop.width, crop.height);
+  push('只分配目标尺寸，局部图像与同位置整页像素一致',
+    paintPixels === cropRect.w * cropRect.h && actual.length === expected.length && actual.every((v, i) => v === expected[i]));
+  const edge = await renderImageRegion(page, { x: -2, y: -2, w: 10, h: 10 }, 10);
+  const alpha = getPixels(edge.getContext('2d'), 0, 0, 5, 5);
+  push('局部取图维持页边外透明', alpha[3] === 0 && alpha[(2 * 5 + 2) * 4 + 3] === 255);
+
   const kind = pdfjsLib.ImageKind;
   const rgb = { width: 2, height: 1, kind: kind.RGB_24BPP, data: Uint8Array.of(230, 20, 40, 15, 35, 240) };
   const rgbPage = { objs: { get: () => rgb } };
