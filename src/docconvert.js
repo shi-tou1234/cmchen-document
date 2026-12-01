@@ -539,15 +539,24 @@ async function convertMarkdown(buf, filePath) {
   return capPages([{ title: '正文', html, text: htmlToText(html) }]);
 }
 
-function convertHtml(buf, filePath) {
-  const raw = readTextBuffer(buf);
+function readHtmlBody(raw) {
   const titleM = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(raw);
   const title = titleM ? decodeXml(titleM[1]).replace(/\s+/g, ' ').trim() : '';
   const bodyM = /<body[^>]*>([\s\S]*?)<\/body>/i.exec(raw);
-  let inner = bodyM ? bodyM[1] : raw;
-  inner = inlineLocalImages(inner, path.dirname(filePath));
-  inner = clean(inner);
-  return capPages([{ title: title || '正文', html: inner, text: htmlToText(inner) }]);
+  return { title: title || '正文', body: bodyM ? bodyM[1] : raw };
+}
+
+function renderHtmlDocument(raw, filePath) {
+  const { title, body } = readHtmlBody(raw);
+  const html = clean(inlineLocalImages(body, path.dirname(filePath)));
+  return capPages([{ title, html, text: htmlToText(html) }]);
+}
+
+function htmlWordSource(buf) {
+  // Word/WPS 以及 Trove 导出器可能把 HTML 保存成 .doc。
+  const prefix = readTextBuffer(buf.subarray(0, Math.min(buf.length, 512) & ~1));
+  if (!/^\s*(?:<!doctype\s+html\b|<html(?:\s|>)|<head(?:\s|>)|<body(?:\s|>))/i.test(prefix)) return null;
+  return readTextBuffer(buf);
 }
 
 function convertPlain(buf, ext) {
@@ -585,7 +594,10 @@ async function readDocument(filePath, opts) {
   const buf = fs.readFileSync(abs);
   let pages;
   if (ext === 'docx') pages = await convertDocx(buf);
-  else if (ext === 'doc') pages = await convertDoc(buf);
+  else if (ext === 'doc') {
+    const html = htmlWordSource(buf);
+    pages = html === null ? await convertDoc(buf) : renderHtmlDocument(html, abs);
+  }
   else if (ext === 'rtf') pages = await convertRtf(buf);
   else if (ext === 'xlsx' || ext === 'xls' || ext === 'ods' || ext === 'csv') pages = convertXlsx(buf, ext);
   else if (ext === 'pptx') pages = await convertPptx(buf);
@@ -594,7 +606,7 @@ async function readDocument(filePath, opts) {
     // EPUB 图片占位符需要异步替换，转换函数内部已拆成两步
     pages = await convertEpubAsync(buf);
   } else if (ext === 'md' || ext === 'markdown') pages = await convertMarkdown(buf, abs);
-  else if (ext === 'html' || ext === 'htm') pages = convertHtml(buf, abs);
+  else if (ext === 'html' || ext === 'htm') pages = renderHtmlDocument(readTextBuffer(buf), abs);
   else if (IMAGE_EXTS.has(ext)) pages = convertImage(buf, ext, path.basename(abs));
   else if (PLAIN_EXTS.has(ext)) pages = convertPlain(buf, ext);
   else if (ext === 'ppt') {
@@ -633,9 +645,15 @@ async function extractText(filePath) {
     const r = await mammoth.extractRawText({ buffer: buf });
     items = [{ title: '正文', text: r.value || '' }];
   } else if (ext === 'doc') {
-    const WordExtractor = require('word-extractor');
-    const doc = await new WordExtractor().extract(buf);
-    items = [{ title: '正文', text: doc.getBody() || '' }];
+    const html = htmlWordSource(buf);
+    if (html !== null) {
+      const { title, body } = readHtmlBody(html);
+      items = [{ title, text: htmlToText(clean(body)) }];
+    } else {
+      const WordExtractor = require('word-extractor');
+      const doc = await new WordExtractor().extract(buf);
+      items = [{ title: '正文', text: doc.getBody() || '' }];
+    }
   } else if (ext === 'pptx') {
     const zip = await JSZip.loadAsync(buf);
     const names = Object.keys(zip.files).filter((f) => /^ppt\/slides\/slide\d+\.xml$/.test(f));

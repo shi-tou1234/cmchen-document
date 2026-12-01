@@ -184,6 +184,21 @@ function makeTxt(file) {
     ok('docx 为单页', r.pages.length === 1, String(r.pages.length));
     ok('docx 保留加粗', /<strong>第一段加粗文字<\/strong>/.test(r.pages[0].html), r.pages[0].html);
     ok('docx 文本含两段', r.pages[0].text.indexOf('第二段普通文字') >= 0, r.pages[0].text);
+    const htmlDoc = path.join(TMP, '导出的笔记.doc');
+    fs.writeFileSync(path.join(TMP, 'word-image.png'), PNG_1PX);
+    const exportedWord = '<!DOCTYPE html><html xmlns:w="urn:schemas-microsoft-com:office:word">' +
+      '<head><title>笔记往返</title></head><body><h1>导出的笔记</h1><p><b>Word 正文</b></p>' +
+      '<img src="word-image.png"><script>不要进入索引</script></body></html>';
+    fs.writeFileSync(htmlDoc, exportedWord);
+    const reopened = await Doc.readDocument(htmlDoc);
+    const indexed = await Doc.extractText(htmlDoc);
+    ok('HTML 格式的 Word 导出可重新打开', reopened.pages[0].title === '笔记往返' &&
+      reopened.pages[0].html.includes('<b>Word 正文</b>') && reopened.pages[0].html.includes('data:image/png'));
+    ok('HTML 格式的 Word 导出可搜索', indexed.pages[0].text.includes('Word 正文') &&
+      !indexed.pages[0].text.includes('不要进入索引'));
+    fs.writeFileSync(htmlDoc, '\uFEFF' + exportedWord, 'utf16le');
+    ok('可打开带 UTF-16 BOM 的 HTML .doc', (await Doc.readDocument(htmlDoc)).pages[0].text.includes('导出的笔记'));
+
     const meta = await Doc.readZipCoreMeta(docx);
     ok('docx 读取核心元数据标题', meta.title === '测试 Word 文档', meta.title);
     ok('docx 读取核心元数据作者', meta.author === '张三', meta.author);
