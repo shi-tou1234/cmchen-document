@@ -57,8 +57,8 @@ const PdfImages = (function () {
         // args: [objId]——按当前 CTM 画在单位正方形里
         out.push({ matrix: ctm.slice(), objId: a[0], inline: false });
       } else if (op === OPS.paintInlineImageXObject) {
-        // args: [data, width, height]
-        out.push({ matrix: ctm.slice(), objId: null, inline: true, data: a[0], width: a[1], height: a[2] });
+        const image = a[0];
+        if (image) out.push({ matrix: ctm.slice(), inline: image, natW: image.width, natH: image.height });
       }
     }
     return out;
@@ -123,59 +123,62 @@ const PdfImages = (function () {
     });
   }
 
-  function drawTo(canvas, w, h) {
-    canvas.width = Math.max(1, Math.round(w));
-    canvas.height = Math.max(1, Math.round(h));
-    return canvas.getContext('2d');
+  // 分批扩展为 RGBA，避免为大图再分配一张同等大小的像素缓冲区。
+  function putPixels(ctx, { width, height, kind, data }) {
+    if (!ArrayBuffer.isView(data)) return false;
+    const { RGBA_32BPP, RGB_24BPP, GRAYSCALE_1BPP } = window.pdfjsLib.ImageKind;
+    if ((kind === RGBA_32BPP || kind == null) && data.byteLength === width * height * 4) {
+      const rgba = new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength);
+      ctx.putImageData(new ImageData(rgba, width, height), 0, 0);
+      return true;
+    }
+    const rgb = kind === RGB_24BPP;
+    if (!rgb && kind !== GRAYSCALE_1BPP) return false;
+    const rowBytes = rgb ? width * 3 : Math.ceil(width / 8);
+    if (data.byteLength < rowBytes * height) return false;
+    const block = ctx.createImageData(width, Math.min(32, height));
+    for (let top = 0; top < height; top += block.height) {
+      const rows = Math.min(block.height, height - top);
+      let dest = 0;
+      for (let y = 0; y < rows; y++) {
+        const row = (top + y) * rowBytes;
+        for (let x = 0; x < width; x++) {
+          if (rgb) {
+            const src = row + x * 3;
+            block.data[dest++] = data[src];
+            block.data[dest++] = data[src + 1];
+            block.data[dest++] = data[src + 2];
+          } else {
+            const gray = data[row + (x >> 3)] & (128 >> (x & 7)) ? 255 : 0;
+            block.data[dest++] = gray;
+            block.data[dest++] = gray;
+            block.data[dest++] = gray;
+          }
+          block.data[dest++] = 255;
+        }
+      }
+      ctx.putImageData(block, 0, top, 0, 0, width, rows);
+    }
+    return true;
   }
 
   // 抽原始位图 → canvas；抽不到返回 null（调用方走区域重渲染兜底）
   async function extract(page, item) {
     if (!item) return null;
-    const lib = window.pdfjsLib || {};
     try {
-      if (item.inline && item.data) {
-        const canvas = document.createElement('canvas');
-        const ctx = drawTo(canvas, item.width || 1, item.height || 1);
-        const bytes = item.data;
-        const rgba = bytes && bytes.length === (item.width || 0) * (item.height || 0) * 4 ? bytes : null;
-        if (rgba) {
-          ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), item.width, item.height), 0, 0);
-          return canvas;
-        }
-        return null;
-      }
-      const obj = await getObj(page, item.objId);
-      if (!obj) return null;
-      const w = obj.width || 0, h = obj.height || 0;
-      if (!w || !h) return null;
-      if (obj.bitmap) {
-        const canvas = document.createElement('canvas');
-        const ctx = drawTo(canvas, w, h);
-        ctx.drawImage(obj.bitmap, 0, 0);
+      const image = item.inline || await getObj(page, item.objId);
+      if (!image) return null;
+      const { width, height } = image;
+      if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) return null;
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (image.bitmap) {
+        ctx.drawImage(image.bitmap, 0, 0);
         return canvas;
       }
-      if (obj.data && obj.data.length) {
-        const kind = lib.ImageKind ? lib.ImageKind.RGB_24BPP : 2;
-        if (obj.kind === kind) {
-          // JPEG 原始字节
-          const blob = new Blob([obj.data], { type: 'image/jpeg' });
-          const bmp = await createImageBitmap(blob);
-          const canvas = document.createElement('canvas');
-          const ctx = drawTo(canvas, bmp.width, bmp.height);
-          ctx.drawImage(bmp, 0, 0);
-          bmp.close && bmp.close();
-          return canvas;
-        }
-        // RGBA 原始像素
-        if (obj.data.length === w * h * 4) {
-          const canvas = document.createElement('canvas');
-          const ctx = drawTo(canvas, w, h);
-          ctx.putImageData(new ImageData(new Uint8ClampedArray(obj.data), w, h), 0, 0);
-          return canvas;
-        }
-      }
-      return null;
+      return putPixels(ctx, image) ? canvas : null;
     } catch (_) {
       return null;
     }

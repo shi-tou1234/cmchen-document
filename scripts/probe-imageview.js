@@ -140,5 +140,28 @@ module.exports = `(async () => {
     push('多图页渲染完成', false);
   }
 
+  const kind = pdfjsLib.ImageKind;
+  const rgb = { width: 2, height: 1, kind: kind.RGB_24BPP, data: Uint8Array.of(230, 20, 40, 15, 35, 240) };
+  const rgbPage = { objs: { get: () => rgb } };
+  const rgbCanvas = await PdfImages.extract(rgbPage, { objId: 'img-test' });
+  const pixels = (canvas, width, height) => canvas
+    ? Array.from(canvas.getContext('2d').getImageData(0, 0, width, height).data) : null;
+  const rgbPixels = pixels(rgbCanvas, 2, 1);
+  push('RGB 原始像素保持颜色和尺寸', String(rgbPixels) === '230,20,40,255,15,35,240,255', rgbPixels);
+
+  const gray = { width: 2, height: 2, kind: kind.GRAYSCALE_1BPP, data: Uint8Array.of(128, 64) };
+  const inlinePage = {
+    getOperatorList: async () => ({
+      fnArray: [pdfjsLib.OPS.transform, pdfjsLib.OPS.paintInlineImageXObject],
+      argsArray: [[30, 0, 0, 30, 20, 20], [gray]],
+    }),
+    getViewport: () => ({ transform: [1, 0, 0, 1, 0, 0] }),
+  };
+  const [inline] = await PdfImages.collect(inlinePage);
+  const grayCanvas = await PdfImages.extract(inlinePage, inline);
+  const grayPixels = pixels(grayCanvas, 2, 2);
+  push('内联单色图正确保留换行和黑白顺序',
+    String(grayPixels) === '255,255,255,255,0,0,0,255,0,0,0,255,255,255,255,255', grayPixels);
+
   return { checks };
 })()`;
