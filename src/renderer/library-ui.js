@@ -2815,6 +2815,8 @@ window.LibraryUI = (function () {
           '<button type="button" class="ld-mini dd-btn" data-menu-btn' +
             ' title="文件操作：定位、重命名、重新下载、快照、写入元数据" aria-haspopup="true" aria-expanded="false">文件操作 ▾</button>' +
           '<div class="dd-pop dd-menu ld-menu" data-menu-pop hidden>' +
+            (window.App?.canOpenOriginalOffice(it.attachment.path)
+              ? '<button class="dd-item" data-ld-office-original="1">用系统应用打开原文件</button>' : '') +
             '<button class="dd-item" data-ld-reveal="1">在文件夹中显示</button>' +
             '<button class="dd-item" data-ld-relink="1">重新定位…</button>' +
             '<button class="dd-item" data-ld-redownload="1" title="重新尝试下载开放获取全文">重新下载全文</button>' +
@@ -6310,6 +6312,8 @@ window.LibraryUI = (function () {
       } else if (e.target.closest('[data-ld-resume]')) {
         // 从上次读到的页继续（页码存在条目 page 字段，openItem 会转成 startPage）
         openItem(it.key, it.page);
+      } else if (e.target.closest('[data-ld-office-original]')) {
+        window.App?.openOriginalOffice(it.attachment?.path);
       } else if (e.target.closest('[data-ld-reveal]')) {
         const r = await L().revealItem(it.key);
         if (!r || !r.ok) window.App && window.App.toast && window.App.toast('无法定位：' + ((r && r.error) || '未知错误'));

@@ -1309,6 +1309,22 @@ ipcMain.handle('print-file', (_e, info) => {
   }
 });
 
+const EXTERNAL_OFFICE_EXTENSIONS = new Set(['docx', 'doc', 'rtf', 'odt', 'pptx', 'ppt', 'odp', 'xlsx', 'xls', 'ods']);
+ipcMain.handle('open-original-office', async (_e, filePath) => {
+  if (typeof filePath !== 'string' || !path.isAbsolute(filePath) ||
+      !EXTERNAL_OFFICE_EXTENSIONS.has(docconvert.extOf(filePath))) {
+    return { ok: false, error: '请选择 Office 文档' };
+  }
+  try {
+    if (!(await fs.promises.stat(filePath)).isFile()) return { ok: false, error: '路径不是文件' };
+    if (TEST_MODE && process.env.PDFREADER_OPEN_ORIGINAL_DRY === '1') return { ok: true, dry: true };
+    const error = await shell.openPath(filePath);
+    return error ? { ok: false, error } : { ok: true };
+  } catch (error) {
+    return { ok: false, error: error.code === 'ENOENT' ? '文件已移动或删除' : error.message };
+  }
+});
+
 // v9：笔记预览里的外链（只放行 http/https/mailto，别把 file:// 或 shell 命令放出去）
 ipcMain.handle('open-external', (_e, info) => {
   const url = String((info && info.url) || '').trim();

@@ -100,6 +100,7 @@ let code = 0;
         PDFREADER_DATA_DIR: TMP,
         PDFREADER_LIBRARY: libFile,
         PDFREADER_NO_AUTO_INDEX: '1',
+        PDFREADER_OPEN_ORIGINAL_DRY: '1',
       },
       args: ['--user-data-dir=' + udd],
       label: 'richdoc',

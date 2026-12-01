@@ -31,6 +31,13 @@ module.exports = `(async () => {
 
   const body = $('#doc-view .doc-page-body');
   const bodyText = body ? body.textContent : '';
+  const original = await pdfBridge.openOriginalOffice(App.state.filePath);
+  push('DOCX 能将原文件交给系统应用', original?.ok && original?.dry);
+  const missingOriginal = await pdfBridge.openOriginalOffice(App.state.filePath + '.docx');
+  push('原文件丢失时报告打开失败', missingOriginal?.ok === false);
+  body?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }));
+  push('DOCX 阅读区菜单有打开原文件入口', $('.ctx-menu')?.textContent.includes('用系统应用打开原文件'));
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   push('docx 正文渲染出来', bodyText.indexOf('第一段加粗文字') >= 0 && bodyText.indexOf('第二段普通文字') >= 0, bodyText.slice(0, 80));
   push('docx 加粗保留为 strong', !!body && !!body.querySelector('strong'));
   const centered = body?.querySelector('.doc-word-center');

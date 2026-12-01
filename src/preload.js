@@ -120,6 +120,7 @@ contextBridge.exposeInMainWorld('pdfBridge', {
   copyText: (text) => ipcRenderer.invoke('copy-text', { text }),
   // v9：打开网页链接（笔记 Markdown 预览里的链接）
   openExternal: (url) => ipcRenderer.invoke('open-external', { url }),
+  openOriginalOffice: (filePath) => ipcRenderer.invoke('open-original-office', filePath),
   // v9：打印当前文档（交给系统默认程序）
   printFile: (path) => ipcRenderer.invoke('print-file', { path }),
   // v20：把当前页导出成 PNG（数据是 dataURL）

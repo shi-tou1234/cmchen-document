@@ -5584,6 +5584,17 @@ App.printCurrent = async function () {
   else toast('打印失败：' + ((r && r.error) || '未知错误'));
 };
 
+App.canOpenOriginalOffice = (filePath) => /\.(?:docx?|rtf|odt|pptx?|odp|xlsx?|ods)$/i.test(filePath || '');
+App.openOriginalOffice = async function (filePath) {
+  if (!window.pdfBridge?.openOriginalOffice) return;
+  try {
+    const result = await window.pdfBridge.openOriginalOffice(filePath);
+    if (!result?.ok) toast('无法用系统应用打开：' + (result?.error || '未知错误'));
+  } catch (error) {
+    toast('无法用系统应用打开：' + error.message);
+  }
+};
+
 // ---------- 事件绑定 ----------
 function bind() {
   const E = App.els = {
@@ -6273,6 +6284,10 @@ function bind() {
       },
     });
     items.push({ label: '专注阅读模式', run: () => { App.setFocusMode(true); } });
+    const originalPath = App.state.filePath;
+    if (App.canOpenOriginalOffice(originalPath)) {
+      items.push({ label: '用系统应用打开原文件', run: () => App.openOriginalOffice(originalPath) });
+    }
     openCtxMenu(e.clientX, e.clientY, items);
   });
 
@@ -6435,6 +6450,8 @@ function cmdCommands() {
   const list = [
     { id: 'open', label: '打开文档…', keys: 'Ctrl+O', group: '文件', run: () => { if ($('btn-open')) $('btn-open').click(); } },
     { id: 'library', label: '打开文献库', keys: '', group: '文件', run: () => { if ($('btn-library')) $('btn-library').click(); } },
+    { id: 'office-original', label: '用系统应用打开原文件', keys: '', group: '文件',
+      run: () => App.openOriginalOffice(s.filePath), need: App.canOpenOriginalOffice(s.filePath) },
     { id: 'print', label: '打印当前文档', keys: 'Ctrl+P', group: '文件', run: () => App.printCurrent(), need: hasPdf },
     { id: 'save', label: '导出标注副本（PDF）', keys: '', group: '文件', run: () => { doSave(); }, need: hasPdf },
     { id: 'png', label: '导出当前页为图片', keys: 'Ctrl+Shift+P', group: '文件', run: () => { if (typeof exportCurrentPagePng === 'function') exportCurrentPagePng(); }, need: hasPdf },
