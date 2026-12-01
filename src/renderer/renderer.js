@@ -1393,16 +1393,59 @@ function paintSearchHl(n) {
   markCurrentHit();
 }
 
-// 全文搜索：遍历所有页文本，命中处生成「跳转结果 + 单位坐标高亮矩形」。
-// 限制：命中必须落在单个文本项内（跨行/跨项的关键词匹配不到，和 PDF.js viewer 的行为一致）。
-App.doSearch = async function (queryRaw) {
+// PDF 的一句话可能被分到多个文本项。拼接后检索，并保留区间指向原来的排版。
+function findPdfPageMatches(items, query, viewport) {
+  let text = '';
+  const runs = [];
+  for (const item of items) {
+    if (typeof item?.str !== 'string') continue;
+    let chunk = item.str.replace(/\s+/g, ' ');
+    if (text.endsWith(' ') && chunk.startsWith(' ')) chunk = chunk.slice(1);
+    const start = text.length;
+    text += chunk;
+    if (chunk.trim()) runs.push({ item, start, end: text.length });
+    if (item.hasEOL && !text.endsWith(' ')) text += ' ';
+  }
+  const matches = [];
+  const folded = text.toLowerCase();
+  let first = 0;
+  for (let at = folded.indexOf(query); at !== -1; at = folded.indexOf(query, at + query.length)) {
+    while (first < runs.length && runs[first].end <= at) first++;
+    const end = at + query.length;
+    const rects = [];
+    for (let i = first; i < runs.length && runs[i].start < end; i++) {
+      const { item, start: from, end: to } = runs[i];
+      const tx = window.pdfjsLib.Util.transform(viewport.transform, item.transform);
+      const height = Math.hypot(tx[2], tx[3]);
+      if (!height) continue;
+      const width = item.width || (to - from) * height * 0.5;
+      const start = Math.max(at, from) - from;
+      const stop = Math.min(end, to) - from;
+      const offset = item.dir === 'rtl' ? to - from - stop : start;
+      rects.push({ x: tx[4] + width * offset / (to - from), y: tx[5] - height,
+        w: Math.max(1, width * (stop - start) / (to - from)), h: height * 1.25 });
+    }
+    if (rects.length) {
+      const begin = Math.max(0, at - 30), finish = Math.min(text.length, end + 30);
+      const snippet = (begin ? '…' : '') + text.slice(begin, finish).trim() + (finish < text.length ? '…' : '');
+      matches.push({ rects, snippet });
+    }
+  }
+  return matches;
+}
+
+App.doSearch = async function (queryRaw, preferredPage = 0) {
   const s = App.state;
-  const q = String(queryRaw || '').trim().toLowerCase();
+  const q = String(queryRaw || '').trim().toLowerCase().replace(/\s+/g, ' ');
   // 从文献库点全文结果进来时是程序化调用，把词回填到搜索框，让用户看到「在搜什么」
   const sbx = $('search-box');
   if (sbx && sbx.value.trim() !== String(queryRaw || '').trim()) sbx.value = String(queryRaw || '');
   const seq = ++searchSeq;          // 本次搜索的代号：后面的 await 都要先验它
-  if (s.mode === 'rich') { richSearch(queryRaw, seq); return; }
+  if (s.mode === 'rich') {
+    richSearch(queryRaw, seq);
+    if (preferredPage > 0) selectSearchHitOnPage(preferredPage);
+    return;
+  }
   s.search = { query: q, results: [], rects: new Map(), hits: [], hitIndex: -1 };
   if (!q || !s.pdfDoc) {
     clearSearchHl();                // 清空时必须把已经画上的高亮擦掉
@@ -1410,6 +1453,8 @@ App.doSearch = async function (queryRaw) {
     refreshAnnoPane();
     return;
   }
+  clearSearchHl();
+  $('sb-search-results')?.replaceChildren();
   setStatus('搜索中…');
   for (let n = 1; n <= s.numPages; n++) {
     if (seq !== searchSeq) return;  // 已被新的搜索/清空取代，直接放弃
@@ -1419,35 +1464,22 @@ App.doSearch = async function (queryRaw) {
     let items;
     try { items = await getTextContent(n); } catch (_) { continue; }
     if (seq !== searchSeq) return;
-    for (const item of items) {
-      if (!item || !item.str) continue;
-      const hay = item.str.toLowerCase();
-      let idx = hay.indexOf(q);
-      if (idx === -1) continue;
-      const tx = window.pdfjsLib.Util.transform(vp.transform, item.transform);
-      const fh = Math.hypot(tx[2], tx[3]);
-      // 高亮框：整行级别（item.width 是 scale=1 下的近似像素宽）
-      const w = Math.max(8, item.width || (item.str.length * fh * 0.5));
-      const rect = { x: tx[4], y: tx[5] - fh, w: w, h: fh * 1.25 };
-      const list = s.search.rects.get(n) || [];
-      list.push(rect);
-      s.search.rects.set(n, list);
-      s.search.hits.push({ page: n, rect: rect });
-      while (idx !== -1) {
-        const snippet = item.str.length > 60 ? item.str.slice(0, 60) + '…' : item.str;
-        s.search.results.push({ page: n, snippet });
-        idx = hay.indexOf(q, idx + q.length);
-      }
-      break; // 每个文本项只记一条结果，避免同一行刷屏
+    const matches = findPdfPageMatches(items, q, vp);
+    if (!matches.length) continue;
+    const list = [];
+    for (const { rects, snippet } of matches) {
+      list.push(...rects);
+      s.search.hits.push({ page: n, rect: rects[0], rects });
+      s.search.results.push({ page: n, snippet });
     }
+    s.search.rects.set(n, list);
   }
   if (seq !== searchSeq) return;
   // 重画所有已渲染页的高亮
   for (const [n, v] of s.rendered) { if (v) paintSearchHl(n); }
   renderSearchResults();
   setStatus(`「${queryRaw}」共 ${s.search.results.length} 处命中`);
-  // v9：有命中就直接跳到第一处（从文献库点全文结果进来时，落点就是命中位置）
-  if (s.search.hits.length) gotoSearchHit(1);
+  if (s.search.hits.length) selectSearchHitOnPage(preferredPage);
 };
 
 // 擦掉所有页面上已经画出的搜索高亮（清空搜索 / 换文档时调用）
@@ -1542,7 +1574,7 @@ function renderSearchResults() {
   host.hidden = false;
   if (!s.search.results.length) { host.innerHTML = '<div class="sb-empty">无命中</div>'; return; }
   host.innerHTML = s.search.results.slice(0, 200).map((r, i) =>
-    '<div class="search-result" data-goto="' + r.page + '"><span class="pg">P' + r.page + '</span>' +
+    '<div class="search-result" data-search-hit="' + i + '"><span class="pg">P' + r.page + '</span>' +
     '<span class="snip">' + escHtml(r.snippet) + '</span></div>').join('');
 }
 function escHtml(t) {
@@ -1570,9 +1602,18 @@ function markCurrentHit() {
   const pageEl = App.pageEl(h.page);
   if (!pageEl) return;
   const list = s.search.rects.get(h.page) || [];
-  const idx = list.indexOf(h.rect);
   const nodes = pageEl.querySelectorAll('.hl-layer .hl');
-  if (idx >= 0 && nodes[idx]) nodes[idx].classList.add('is-current');
+  for (const rect of h.rects || [h.rect]) {
+    nodes[list.indexOf(rect)]?.classList.add('is-current');
+  }
+}
+
+function selectSearchHitOnPage(page) {
+  const search = App.state.search;
+  const index = page > 0 ? search.hits.findIndex((hit) => hit.page === page) : 0;
+  if (index < 0) return;
+  search.hitIndex = index - 1;
+  gotoSearchHit(1);
 }
 
 function gotoSearchHit(step) {
@@ -1594,14 +1635,15 @@ function gotoSearchHit(step) {
     setStatus('第 ' + (i + 1) + ' / ' + hits.length + ' 处命中 · ' + s.search.query);
     return;
   }
-  scrollToPage(h.page, false, true);
+  scrollToPage(h.page, true, true);
   const pageEl = App.pageEl(h.page);
   if (pageEl) {
     const vr = App.els.viewer.getBoundingClientRect();
     const pr = pageEl.getBoundingClientRect();
     // v34：按旋转后的槽内偏移定位；90/270 时命中的「纵向」其实是屏幕横向
     const off = unitToSlotOffset(pageEl, h.rect.x + h.rect.w / 2, h.rect.y + h.rect.h / 2);
-    App.els.viewer.scrollTop += (pr.top + off.y) - vr.top - vr.height * 0.3;
+    const targetTop = Math.max(pr.top, pr.top + off.y - vr.height * 0.3);
+    App.els.viewer.scrollTop += targetTop - vr.top;
     if (normRot(App.state.rotation) !== 0) {
       // 旋转后命中的横向位置也变了（90/270 是纵向变横向，180 是左右镜像）
       App.els.viewer.scrollLeft += (pr.left + off.x) - vr.left - vr.width / 2;
@@ -2433,6 +2475,12 @@ function initSidebar() {
   }
   // 搜索结果点击跳转（委托）
   $('sb-annos').addEventListener('click', (e) => {
+    const result = e.target.closest('[data-search-hit]');
+    if (result) {
+      App.state.search.hitIndex = Number(result.dataset.searchHit) - 1;
+      gotoSearchHit(1);
+      return;
+    }
     const r = e.target.closest('[data-goto]');
     if (r) { scrollToPage(+r.dataset.goto, false, true); return; }
     const del = e.target.closest('[data-anno-del]');

@@ -2872,9 +2872,9 @@ window.LibraryUI = (function () {
     }
     hide();
     if (typeof window.__libOpen === 'function') window.__libOpen(res);
-    // v9：从全文检索点进来时，顺手在页面上高亮关键词并跳到第一个命中
+    // 从检索结果进来时，在用户选中的页定位关键词。
     const q = opts && opts.highlight;
-    if (q) await highlightAfterOpen(res, q);
+    if (q) await highlightAfterOpen(res, q, page);
   }
 
   // 查询语法 → 适合页内搜索的正文词（页内搜索是纯子串，字段限定 / 排除词在这里没有意义）
@@ -2887,23 +2887,19 @@ window.LibraryUI = (function () {
     } catch (_) { return String(q || '').trim(); }
   }
 
-  async function highlightAfterOpen(res, q) {
+  async function highlightAfterOpen(res, q, page) {
     const term = bodyTermOf(q);
     if (!term) return;                       // 纯字段限定的查询没有正文词可高亮
     const it = res && res.item;
     const target = res.filePath || (it && it.attachment && it.attachment.path) || '';
+    const ready = (s) => s && (!target || s.filePath === target) && (s.pdfDoc || s.richPages);
     const t0 = Date.now();
     while (Date.now() - t0 < 8000) {
-      const s = window.App && window.App.state;
-      if (s && s.pdfDoc && (!target || s.filePath === target)) break;
+      if (ready(window.App?.state)) break;
       await sleep(100);
     }
-    const s = window.App && window.App.state;
-    if (!s || !s.pdfDoc || (target && s.filePath !== target)) return;
-    try {
-      window.App.doSearch(term);
-      window.App.toast && window.App.toast('已在文档内高亮“' + term + '”');
-    } catch (_) {}
+    if (!ready(window.App?.state)) return;
+    try { await window.App.doSearch(term, page); } catch (_) {}
   }
 
   // 统一入库：对话框添加与拖入共用，dedupe 由 lib-add-pdf 处理。

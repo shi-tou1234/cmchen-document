@@ -38,6 +38,11 @@ module.exports = `(async () => {
     push('取到一个正文词', !!term, term);
     if (!term) return { checks, stage: 'term' };
 
+    const find = (str, x, hasEOL) => ({ str, width: str.length * 10, transform: [20, 0, 0, 20, x, 700], hasEOL });
+    const testItems = [find('mixed', 10, false), find(' style', 60, true), find('mixed style again', 10, true)];
+    const splitMatches = findPdfPageMatches(testItems, 'mixed style', App.pageEl(1)._pdfPage.getViewport({ scale: 1 }));
+    push('跨格式文本项和同页重复短语都能命中', splitMatches.length === 2 && splitMatches[0].rects.length === 2);
+
     // 2. 建全文索引
     const idx = await pdfBridge.lib.indexAll(true);
     push('全文索引已建', !!(idx && idx.ok !== false), JSON.stringify({ done: idx && idx.done, failed: idx && idx.failed }));
@@ -55,8 +60,9 @@ module.exports = `(async () => {
     if (!rows) return { checks, stage: 'ft-panel' };
 
     // 4. 点第一条结果 → 打开 + 自动高亮 + 跳首个命中
-    const row = $('#lib-ft .lib-ft-row');
+    const row = $$('#lib-ft .lib-ft-row').find((entry) => +entry.dataset.ftPage === 3) || $('#lib-ft .lib-ft-row');
     const pageTarget = +row.dataset.ftPage || 1;
+    push('测试覆盖多个页面都有同一关键词', pageTarget > 1, pageTarget);
     row.click();
     const opened = await waitFor(() => !document.getElementById('library').hidden === false
       && App.state.pdfDoc && App.state.filePath, 20000);
@@ -66,8 +72,10 @@ module.exports = `(async () => {
     const q = (App.state.search && App.state.search.query) || '';
     push('高亮词就是查询词', q === term.toLowerCase(), JSON.stringify({ q: q, term: term }));
     push('搜索框回填了词', ($('#search-box').value || '').toLowerCase() === term.toLowerCase(), $('#search-box').value);
+    await waitFor(() => !!$('#page-' + pageTarget + ' .hl-layer .hl.is-current'), 8000);
     const cur = $$('#pages .page .hl-layer .hl.is-current').length;
-    push('第一处命中被标为当前', cur === 1, 'is-current=' + cur);
+    push('点击页的命中被标为当前', cur === 1 &&
+      App.state.search.hits[App.state.search.hitIndex]?.page === pageTarget, 'is-current=' + cur);
     push('当前页就是命中页', App.state.currentPage === pageTarget, App.state.currentPage + '/' + pageTarget);
     const status = ($('#status-text').textContent || '');
     push('状态栏显示命中数', /处命中/.test(status), status);
