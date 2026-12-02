@@ -106,11 +106,19 @@ async function runElectron(fixture) {
     await until("getSelection().toString()==='0805W8F1001T5E'", 'drag-select the OCR model on page ' + page);
   };
   await open(fixture.scanFile);
+  if (process.env.TROVE_OCR_REOPEN) {
+    await until("document.querySelector('#page-1 .textlayer')?.textContent.includes('0805W8F1001T5E')", 'OCR geometry restored after restart');
+    const results = await js("pdfBridge.lib.searchFull('0805W8F1001T5E')");
+    assert.ok(results.results.some(hit => hit.key === 'test-scan' && hit.page === 1), 'OCR page found from the library after restart');
+    console.log('[pdf-ocr] PASS — text and page geometry survive restart');
+    return;
+  }
   await until("App.state.rendered.get(1) && App.state.textCache.has(1)", 'initial scan page');
   assert.equal(await js("document.querySelectorAll('#page-1 .textlayer span').length"), 0);
   await pageMenu();
   await menuClick('识别此页文字');
   await until("document.querySelector('#page-1 .textlayer').textContent.includes('0805W8F1001T5E')", 'OCR text layer', 27000);
+  await until("(document.querySelector('#toast')?.textContent || '').includes('已加入全文检索')", 'OCR result saved');
   await dragModel(1);
   await js("document.addEventListener('copy',event=>{window.testCopy=getSelection().toString();event.preventDefault()},{once:true})");
   wc.focus();
@@ -179,14 +187,20 @@ async function main() {
       PDFREADER_DATA_DIR: temp, PDFREADER_LIBRARY: path.join(temp, 'library.json'),
       TROVE_OCR_TEST: JSON.stringify(fixture) };
     delete env.ELECTRON_RUN_AS_NODE;
-    const result = spawnSync(electron, [__filename, '--no-sandbox', '--disable-gpu',
+    fs.writeFileSync(env.PDFREADER_LIBRARY, JSON.stringify({ version: 8, items: [
+      { key: 'test-scan', title: 'Scan fixture', attachment: { path: fixture.scanFile } },
+    ] }));
+    const args = [__filename, '--no-sandbox', '--disable-gpu',
       '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
-      '--disable-backgrounding-occluded-windows', '--user-data-dir=' + path.join(temp, 'profile')],
-    { cwd: ROOT, env, encoding: 'utf8', timeout: 90000 });
-    if (result.stdout) process.stdout.write(result.stdout);
-    if (result.stderr) process.stderr.write(result.stderr);
-    assert.equal(result.status, 0, result.error?.message);
-    assert.match(result.stdout, /\[pdf-ocr\] PASS/);
+      '--disable-backgrounding-occluded-windows', '--user-data-dir=' + path.join(temp, 'profile')];
+    for (const reopen of [false, true]) {
+      const options = { cwd: ROOT, env: reopen ? { ...env, TROVE_OCR_REOPEN: '1' } : env, encoding: 'utf8', timeout: 90000 };
+      const result = spawnSync(electron, args, options);
+      if (result.stdout) process.stdout.write(result.stdout);
+      if (result.stderr) process.stderr.write(result.stderr);
+      assert.equal(result.status, 0, result.error?.message);
+      assert.match(result.stdout, /\[pdf-ocr\] PASS/);
+    }
   } finally {
     fs.rmSync(temp, { recursive: true, force: true, maxRetries: 4 });
   }

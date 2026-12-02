@@ -156,6 +156,7 @@ function stop() {
   const w = worker;
   worker = null;
   rejectAll('索引服务已关闭');
+  inlineMod?.close();
   try { if (w) w.terminate(); } catch (_) {}
 }
 
@@ -171,6 +172,8 @@ function call(cmd, args, timeoutMs) {
     return Promise.resolve().then(() => {
       switch (cmd) {
         case 'search': return mod.search(args[0]);
+        case 'readOcr': return mod.readOcr(...args);
+        case 'saveOcr': return mod.saveOcr(...args);
         case 'stats': return mod.stats();
         case 'freshness': return (args[0] || []).map((p) => !!mod.isFresh(p));
         case 'indexFile': return mod.indexFile(args[0], args[1]);
@@ -178,7 +181,7 @@ function call(cmd, args, timeoutMs) {
         case 'indexAll': return mod.indexAll(args[0], args[1]);
         case 'clear': return mod.clear();
         case 'removeForPath': return mod.removeForPath(args[0]);
-        case 'moveIndex': return inlineMove(args[0], args[1]);
+        case 'moveIndex': return mod.moveIndex(args[0], args[1]);
         case 'ping': return { ok: true, dir: mod.dirPath(), inline: true };
         default: throw new Error('未知命令：' + cmd);
       }
@@ -201,22 +204,14 @@ function call(cmd, args, timeoutMs) {
   });
 }
 
-function inlineMove(oldPath, newPath) {
-  const mod = inline();
-  const from = mod.fileFor(oldPath);
-  const to = mod.fileFor(newPath);
-  if (from === to) return { ok: true, moved: false };
-  try {
-    const entry = JSON.parse(fs.readFileSync(from, 'utf8'));
-    entry.path = newPath;
-    require('./atomic-file').atomicWrite(to, JSON.stringify(entry));
-    try { fs.unlinkSync(from); } catch (_) {}
-    return { ok: true, moved: true };
-  } catch (_) { return { ok: true, moved: false }; }
-}
-
 // ---------- 对外：读 ----------
 const search = (q) => call('search', [q], SEARCH_TIMEOUT);
+const readOcr = (p, source) => call('readOcr', [p, source], SEARCH_TIMEOUT);
+async function saveOcr(p, source, page, text, items) {
+  const result = await call('saveOcr', [p, source, page, text, items], SEARCH_TIMEOUT);
+  if (result?.ok) emitter.emit('change', { path: p, pages: 1, ocr: true });
+  return result;
+}
 const stats = () => call('stats', [], STATS_TIMEOUT).catch(() => ({
   dir: '', indexed: 0, failed: 0, pages: 0, chars: 0, bytes: 0, running: false, unavailable: true,
 }));
@@ -312,6 +307,7 @@ function on(evt, fn) { emitter.on(evt, fn); }
 function off(evt, fn) { emitter.off(evt, fn); }
 
 module.exports = {
+  readOcr, saveOcr,
   start, stop, restart, call,
   search, stats, freshness, ping,
   indexFile, indexOne, indexAll, clear, removeForPath, moveIndex,

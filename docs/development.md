@@ -4,126 +4,30 @@
 
 ## 环境与启动
 
-Windows 10/11，Node.js 18+、npm；主要依赖为 Electron 31、electron-builder 24、PDF.js 3.11.174 和 pdf-lib。使用 package-lock 固定依赖，不需要 node-gyp 业务扩展。
+64 位 Windows 10/11，Node.js 24+ 和 npm。本次打包验证在 Windows 11 上完成。当前 Electron 45.5.0、PDF.js 6.5.438、electron-builder 24，以 lockfile 为准。候选索引用内置 node:sqlite。
 
 ```powershell
 npm ci --no-audit --no-fund
-npm run copy-pdfjs
+npm run setup
 Remove-Item Env:\ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 npm start
 ```
 
-PDF.js 的浏览器构建输出到 src/renderer/pdfjs/，该目录受 .gitignore 排除，新克隆必须生成。Electron 下载失败时可按本机网络配置 ELECTRON_MIRROR，再运行 node_modules/electron/install.js；不要把网络安装失败当作应用启动错误。
+setup 会显式下载 Electron，并把 PDF.js 浏览器构建复制到忽略目录 src/renderer/pdfjs/。仅需要重复制 PDF.js 资源时运行 npm run copy-pdfjs。
 
 ## 源码测试
 
-项目提供多组 **test-*.js 回归脚本**：绝大多数用 Node 驱动（其中不少会拉起真实 Electron 做端到端），少数是纯 Node 单元测试（`test-citekey`、`test-advsearch`、`test-recall`、`test-query`、`test-reflow`、`test-similar`、`test-portal`、`test-pdftext`、`test-refimport` 等），另有直接运行 Electron 的与验证打包产物的。不要把「用 Node 跑」当成「纯单元测试」。
+npm test 跑主流程，覆盖阅读与会话、检索、综述、中文 PDF、OCR、缩放与分屏、备份和进程桥接。npm test -- --all 才运行其余专项脚本。已有的大量索引对照压测可加 --extended。
 
-项目尚无 npm test 总入口。以下循环在单项失败后继续收集，最终以失败清单判定：
-
-```powershell
-Remove-Item Env:\ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
-$skip = @('test-pen.js', 'test-real-input.js', 'test-lazy-render.js', 'test-textlayer-select.js', 'test-packaged.js')
-$failed = @()
-Get-ChildItem scripts/test-*.js | Sort-Object Name |
-    Where-Object { $skip -notcontains $_.Name } | ForEach-Object {
-        node $_.FullName
-        if ($LASTEXITCODE -ne 0) { $failed += $_.Name }
-    }
-if ($failed.Count) { throw ('测试失败：' + ($failed -join ', ')) }
-```
-
-四个直接 Electron 测试分别验证画笔、真实鼠标、懒渲染和文本层拖选。每个实例使用独立的临时 userData；PowerShell 直接调用 GUI exe 可能拿不到正确等待行为，可用 Start-Process -Wait -PassThru，或 Node child_process.execFileSync 检查退出码。
-
-```powershell
-$direct = @('test-pen.js', 'test-real-input.js', 'test-lazy-render.js', 'test-textlayer-select.js')
-foreach ($name in $direct) {
-    $testData = Join-Path $env:TEMP ('trove-direct-' + [guid]::NewGuid())
-    New-Item -ItemType Directory -Path $testData | Out-Null
-    $testArgs = @("scripts/$name", '--no-sandbox', '--disable-gpu',
-        ('--user-data-dir="{0}"' -f $testData))
-    $result = Start-Process -FilePath 'node_modules/electron/dist/electron.exe' `
-        -ArgumentList $testArgs -Wait -PassThru -WindowStyle Hidden
-    if ($result.ExitCode -ne 0) { throw ("测试失败：$name") }
-}
-```
-
-上例会生成 trove-direct-* 临时目录，完成后可核对路径再清理。独立渲染器测试壳没有完整主进程 IPC，相关未注册 handler 日志不能当作整套应用验证通过的证据。
-
-### 重点回归入口
-
-| 范围 | 脚本 |
+| 命令 | 覆盖 |
 | --- | --- |
-| 数据、撤销与作者 | test-library、test-undo、test-creators |
-| 撤销差量 | test-undo-delta（撤销只回退本条命令改过的字段；20 个撤销点不再各存一份整库 JSON） |
-| 导入识别与附件找回 | test-identify-fields、test-doiscan、test-pdf-identify、test-fingerprint |
-| 阅读队列与笔记别名 | test-read-queue、test-library-meta |
-| 综述草稿 | test-review、test-review-ui |
-| 标注读取与备份扫描 | test-r7-anno-guard（读取完成前保护、损坏文件重建、备份隔离） |
-| 保存失败后的文档切换 | test-anno-save-navigation（真实只读文件失败、保留未保存标注、恢复写入后切换） |
-| 标注会话身份与改名 | test-anno-session-identity（A→B→A、A→B→C→A、9 次链式改名、旧路径被另一份 PDF 复用、在途保存与读取跨改名，含书签并发与排队重建）、test-rename-active-doc（打开中的文档改名后新笔迹必须落到新路径） |
-| 改名事务与失败回滚 | test-rename-boundary（损坏 sidecar 不覆盖目标、五种强制终止检查点重启恢复）、test-rename-attachment（改 PDF 名 / 写库 / 搬标注任一步失败可回退） |
-| 离开与关闭的保存边界 | test-leave-save-boundary（回执期间新画的内容必须补存；补存失败留在原文档；无编辑不多存） |
-| sidecar 读写一致性 | test-sidecar-integrity（缺失可创建 / 有效可追加 / 损坏默认拒绝 / force 先备份再重建 / 回调抛错不落盘） |
-| 老标注 ID 迁移重试 | test-migration-retry（sidecar 已换稳定 id 但库写失败、写盘恢复后可重试且不卡住 flush） |
-| 桥接契约 | test-bridge-contract（静态提取渲染层引用的 pdfBridge 路径并对照真实 preload；防止接口层级写错后静默失效） |
-| 全文索引事件 | test-ft-index-events（change 只更新状态且合并、idle 重跑当前查询、面板关着不白跑、重开后仍生效） |
-| 保存失败 | test-save-failures、test-reliability-ui、test-n01-note-export-save |
-| 迁移与备份 | test-datadir、test-data-resources、test-resource-roundtrip、test-backup-restore |
-| 搜索与列表 | test-search、test-search-boundaries、test-search-paging、test-large-library |
-| 检索 worker 与增量索引 | test-search-worker（worker / 进程内两条路结果一致、导入后自动补建并广播、查询期间主进程仍响应）、test-search-restart（换数据目录后旧队列不得写进新索引）、test-worker-pack（打包布局：从 app.asar 内起 worker 并建索引） |
-| 回顾（间隔重复） | test-recall（调度序列 / 边界 / 落盘容错 / 写盘失败回滚 / prune / 导入导出，纯 Node）、test-recall-ui（空态 → 纳入 → 模糊与禁用 → 空格显示 → 评分写回 → 汇总 → 备份恢复往返）、test-recall-scan（标注文件读失败时不得清理复习进度） |
-| 条件检索 | test-advsearch（引擎语义 / 布尔与数量 / 批注属性 / 坏条件 / 条件组嵌套与深度上限 / 存储白名单，纯 Node）、test-adv-ui（字段联动、且或切换、条件组增删与嵌套、组内且或、应用与横幅、存为智能收藏集、标注回复树、Word 导出、引用键模板） |
-| 重排阅读 | test-reflow（拼行补空格 / 断词连字符 / 聚行与切栏 / 缩进与列表断段 / 跨页合并，纯 Node）、test-v36-reading-ui（重排层字号栏宽、目录跳页，真实 Electron） |
-| 阅读标尺与命令面板 | test-v36-reading-ui（标尺跟随与高度夹取、不拦选区、开关持久化；命令面板过滤与执行、无文档时按 need 过滤；重排出块与关闭） |
-| 相似文献 | test-similar（分词口径 / 亚线性 tf / 语料 idf / 余弦 / 共享词，纯 Node）、test-v36-reading-ui（详情列表与点击打开） |
-| 跨文档 Portal | test-portal（DOI 与标题词判定、候选过滤、起始页三级回退、跨行拼条，纯 Node）、test-v36-reading-ui（参考栏打开且本文位置不变） |
-| 印章与批注归档 | test-v36-anno-ui（一次点击落章 / 撤销 / 导出位置与中文、归档前先 flush 且中途切文档放弃、sidecar 损坏中止而空标注仍出包、归档 zip 四个成员、重排跨文档切换不串页、表格可视化编辑） |
-| 中文标注字体子集 | test-pdftext（候选字体 / 子集体积 / 字形覆盖 / 无字体降级，纯 Node）、test-export-highlight（按 cjk 分流断言）、test-reliability-ui |
-| 参考文献表批量入库 | test-refimport（切条 / 字段抽取 / 标题四级识别 / 查重 / 置信度 / 上限，纯 Node）、test-refimport-ui（预览 → 取消一条 → 导入 → 就地变「已有」） |
-| 引用键模板 | test-citekey（与旧算法逐字符对拍、混合作者守第一作者语义、字段与修饰符、兜底与上限、重名后缀与顺序无关、设置项规范化，纯 Node） |
-| 原生批注归属 | test-native-annos、test-r01-anno-race |
-| 图形绘制与导出 | test-draw-export（图片+文字+线条混合导出、三角形按真实顶点换算、0/90/180/270° 页、橡皮稀疏事件不漏擦、一次手势一个撤销点、Shift 等边） |
-| 形状工具与页面排列 | test-anno-shapes（圆 / 三角 / 一笔成型与形状识别、按段擦除与 Alt 整条删、页面排列三按钮、导入文献库双入口、菜单高度上限） |
-| 文本层几何与拖选 | test-textlayer-select（span 盒子宽度对齐 PDF advance、相邻行不重叠、真实鼠标拖选不跳到文档开头） |
-| 笔记保真与链接 | test-note-templates-export、test-review-r02-r05、test-n02-n04-note-content、test-m01-legacy-md-note |
-| 会话与历史 | test-session、test-session-restore、test-tabs、test-nav-history |
-| 旋转与分屏 | test-reader-rotate-split（含会话二次启动恢复）、test-ref-doc（跨文档对照） |
-| 使用指南 | check-help（结构 / 相关链接 / action 与 ui 存在性 / 每个控件都有归属节 / 名字出现在正文里，纯 Node）、test-help（六个入口、76 节逐节渲染、搜索与回车、Esc 与 F1、定位闪烁、直达条件检索、命令面板条目，真实 Electron） |
-| 引用候选与笔记图片 | test-overview（候选排序跨 IPC、排除当前文档、全库搜索、Esc、portal-pick 补起始页）、test-note-image（拖把手写回源码、渲染读回、双击还原、截图宽度跨存储层）；两者的纯逻辑部分在 test-portal 与 test-markdown 里 |
-| 加载代际与竞态 | test-main-race（主文档加载撞旧对照销毁）、test-r01-anno-race（标注跨文档串写） |
-| 朗读 | test-reader-speech（跨页 / 句级高亮 / 暂停恢复 / 跨启动位置记忆） |
-| 收藏集并集 | test-library-multi-collection（Ctrl 多选 / 去重 / 取消 / 删除收窄） |
-| 笔记公式 | test-math（占位标记 / KaTeX 渲染 / 无 katex 降级 / 导出携带字体） |
-| 智能跳转 | test-smart-jump（标记识别 / 条目匹配 / 反向高亮 / 普通文本不触发） |
-| 双页对开 | test-two-page（搭档规则 / 并排布局 / 旋转下成立 / 设置持久化） |
-| 库统计 | test-lib-stats（回收站口径 / 年份分桶 / 面板渲染） |
-| 阅读进度 | test-reading-progress（page+pageTotal 落库 / 进度条 / 继续阅读） |
-| EndNote XML | test-enw-xml（字段映射 / 实体解码 / 坏 XML / IPC 入库） |
-| 笔记双向链接 | test-wikilinks（占位渲染 / 互跳 / 反链列表 / 不存在提示） |
-| 条件构建器 | test-query-builder（语法生成 / roundtrip / 面板回填 / 排除组合） |
-| 批注回复 | test-anno-reply（IRT 捕获 / replyTo 指向 / 面板前缀 / 去重） |
-| RSS 订阅 | test-feed（解析 / 本地源端到端 / URL 去重 / 跨启动持久） |
-| 文内引注 | test-atc-citation（编号制 / 作者-年份制 / 定位符 / 列表位次编号） |
-| 阅读时长 | test-reading-time（累加 / 非法剔除 / 落盘 / 面板热力图 / 跨重启） |
-| 用户书签 | test-bookmarks（B 键 / 侧栏跳页 / sidecar 共存 / 跨启动） |
-| 审核 B01–B12 + 复查 R01–R04 | test-audit-fixes（书签串行队列与失败回滚 / 合并订阅 / EndNote 样式与混合 CDATA / 条件构建器往返 / 组行下标 / Atom 引号 / 年份口径） |
-| 窄窗与面板复查 | test-review-172（真实窗口尺寸：窄窗「更多」子菜单逐级 Esc、帮助跨断点后目录与正文同步、定位落到可继续操作的状态、640×400 下不超视口、悬停提示按下即取消） |
-| 界面精简与参数随场景 | test-v163-ui（主栏收敛、收起仍可达、色板与粗细随场景出现、帮助任务化、保存状态与空态三步） |
-| 1.6.2 反馈 | test-v162-feedback（色板分工具记忆与取色器同步、橡皮按段擦、双页对开切页不留在旧滚动位、双页独立缩放、导入文献库按钮状态） |
-| 引用与格式 | test-csl、test-csl-ui、test-bib、test-formats |
-| 引用补齐（同上 / 前引 / 消歧 / COinS） | test-cite-note（纯 Node：消歧边界、四种文献类型的脚注体、三种 collapse、坏输入、COinS 编码）、test-atc-citation（引注体下拉） |
-| 题录格式（RDF / MARCXML / EndNote 附件） | test-refio-formats（纯 Node：RDF 往返与 DC 简版、MARCXML 往返、`.xml` 三种格式分辨、附件候选路径）、test-enw-xml |
-| 抓取聚合与机构代理 | test-fetchpdf（四路 OA 聚合、代理两种写法、OpenURL 拼装与排序）、test-fetch-pdf-ui |
-| 笔记元数据与标题样式 | test-note-meta（规范化 / 落库 / `publicItem` 字段完整性；面板、字数、跨存储层往返、倍率真的改到预览字号、卡片自动链接） |
-| 回顾大纲 | test-recall（depth 上下限 / 落盘 / 写盘失败回滚）、test-recall-ui（页签切换、Tab / Shift+Tab 缩进与落库） |
-| 扁平化副本恢复 | test-native-annos（导出内嵌 `trove-annotations.json` → 打开副本恢复 11 条，含颜色 / 评论 / 子类型 / 稳定 id） |
-| 题录写回 PDF | test-pdf-meta（原文件字节不变、Info 与 XMP 都能读回、缺字段不写空值、默认不覆盖、坏输入不抛、特殊字符转义） |
-| 懒渲染与缩放 | test-lazy-render、test-zoom-mode，以及相关 reader/v 系列 |
+| `node scripts/test-reading.js` | 标签、关窗保存、会话恢复、阅读进度和导航回退 |
+| `node scripts/test-retrieval.js` | 正文索引、排序分页、命中跳转、索引 Worker 和事件刷新 |
+| `node scripts/test-research-notes.js` | 综述生成、界面入口、引用和输出 |
+| `node scripts/test-retrieval.js paging` | 单独运行分页场景。其它分组同样支持具体场景名 |
+| `node scripts/test-retrieval.js worker --extended` | 手动运行较大的 Worker 与进程内对照压测 |
 
-scripts/ 中的 probe 脚本是正式测试辅助文件，不因文件名含 probe 或 test 就删除。
-
-`scripts/bench-library.js` 是文献库开销基准（summary / setPageByKey / updateItem / 20 个撤销点占多少字符 / 一次 summary 触发多少次附件存在性探测）。它用合成夹具做横向比较，没有断言、不是 `test-*.js`，不进上面的全量循环。
+分组内仍为每个场景启动隔离的进程，测试数据、配置和会话使用夹具。性能脚本单独运行，打包冒烟需要明确指定待测产物。
 
 ### 测试隔离与判定
 
@@ -168,7 +72,7 @@ node scripts/test-packaged.js "build/Trove-<版本>-portable.exe"
 
 不要对最终 portable 或安装包运行 rcedit：它们包含自解压附加数据，改 PE 资源可能破坏整个包，即使工具退出码为 0。
 
-build.files 必须携带主进程需要的 pdfjs-dist build、cmaps、standard_fonts，以及渲染器 PDF.js 构建。--prepackaged 必须明确传目录。图标源与生成脚本在 assets/、scripts/make-icon.js、scripts/make-ico.js。
+build.files 包含 PDF.js ESM 构建、匹配的 Worker、字符映射、字体、ICC 和 WASM 资源。Node 侧只提取文本和题录，Windows 构建略去它的可选 Canvas 二进制。页面和图片由 Chromium 绘制。--prepackaged 必须明确传目录。图标源与生成脚本在 assets/、scripts/make-icon.js、scripts/make-ico.js。
 
 发布前分别检查源码回归、当前提交构建、打包冒烟、隔离安装/启动/卸载及快捷方式。记录安装包字节数、构建提交与日期；卸载默认保留用户数据。签名、版本升级、发布、提交和推送按用户明确要求执行，测试通过本身不意味着授权发布。
 

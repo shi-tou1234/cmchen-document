@@ -166,11 +166,18 @@ function recordPage(filePath, page, total) {
 // 读出字节 + 附上该文件上次的页码，供渲染进程直接落到上次位置
 async function readPdfPayload(filePath, extra) {
   try {
-    const buf = await fs.promises.readFile(filePath);
-    return Object.assign({
-      ok: true, filePath, fileName: path.basename(filePath),
-      startPage: pageForPath(filePath), data: new Uint8Array(buf),
-    }, extra || {});
+    const handle = await fs.promises.open(filePath, 'r');
+    try {
+      const before = await handle.stat();
+      const buf = await handle.readFile();
+      const after = await handle.stat();
+      const source = before.size === after.size && before.mtimeMs === after.mtimeMs
+        ? { size: after.size, mtimeMs: Math.round(after.mtimeMs) } : null;
+      return Object.assign({
+        ok: true, filePath, fileName: path.basename(filePath),
+        startPage: pageForPath(filePath), data: new Uint8Array(buf), source,
+      }, extra || {});
+    } finally { await handle.close(); }
   } catch (err) {
     return { ok: false, filePath, error: String(err && err.message ? err.message : err) };
   }
@@ -2625,6 +2632,7 @@ function relinkItemToPath(it, newPath) {
         }
       }
       if (bookmarks.size) target.bookmarks = Array.from(bookmarks.values()).sort((a, b) => a.page - b.page);
+      if (source.manualRefs || target.manualRefs) target.manualRefs = { ...source.manualRefs, ...target.manualRefs };
       const pendingIds = { ...pendingIdsOf(source), ...pendingIdsOf(target) };
       if (Object.keys(pendingIds).length) target.pendingIds = pendingIds;
       target.path = newPath; target.saved = Date.now();
@@ -3064,6 +3072,7 @@ ipcMain.handle('anno-save', (_e, info) => {
     const obj = { path: livePath, saved: Date.now(), pages: info.pages || [] };
     // 用户书签存在同一个 sidecar 里，标注保存不能把它们冲掉
     if (st.status === 'ok' && Array.isArray(prev.bookmarks)) obj.bookmarks = prev.bookmarks;
+    if (st.status === 'ok' && prev.manualRefs) obj.manualRefs = prev.manualRefs;
     // 迁移中的待办映射也不能丢：它只在库索引写成功后才该被清（F02）。
     // 渲染层不认识这个字段，保存时按原样带过去，否则下一次加载就再也补不上第二半迁移。
     const pend = pendingIdsOf(st.status === 'ok' ? prev : null);
@@ -3079,15 +3088,12 @@ ipcMain.handle('anno-save', (_e, info) => {
   return r.backup ? { ok: true, backup: r.backup } : true;
 });
 // ---------- 用户书签（每份 PDF 一组，存标注 sidecar 的 bookmarks 字段） ----------
-function readSidecarBookmarks(filePath) {
-  try {
-    const obj = JSON.parse(fs.readFileSync(annoFileFor(filePath), 'utf8'));
-    const list = Array.isArray(obj.bookmarks) ? obj.bookmarks : [];
-    return list
-      .filter((b) => b && Number.isFinite(+b.page) && +b.page >= 1)
-      .map((b) => ({ page: Math.floor(+b.page), at: Number.isFinite(+b.at) ? +b.at : 0, label: String(b.label || '').slice(0, 60) }))
-      .sort((a, b) => a.page - b.page);
-  } catch (_) { return []; }
+function readSidecarBookmarks(obj) {
+  const list = Array.isArray(obj?.bookmarks) ? obj.bookmarks : [];
+  return list
+    .filter((b) => b && Number.isFinite(+b.page) && +b.page >= 1)
+    .map((b) => ({ page: Math.floor(+b.page), at: Number.isFinite(+b.at) ? +b.at : 0, label: String(b.label || '').slice(0, 60) }))
+    .sort((a, b) => a.page - b.page);
 }
 
 ipcMain.handle('bookmarks-load', (_e, info) => {
@@ -3096,7 +3102,31 @@ ipcMain.handle('bookmarks-load', (_e, info) => {
   // 书签和标注同住一个 sidecar：文件坏了要如实说出来，别让界面以为「一个书签都没有」
   const st = readAnnoSidecar(p);
   if (st.status === 'broken') return { ok: false, broken: true, bookmarks: [], annoPath: st.annoPath, error: st.error };
-  return { ok: true, broken: false, bookmarks: readSidecarBookmarks(p) };
+  const manualRefs = Object.fromEntries(Object.entries(st.data?.manualRefs || {}).map(([page, target]) => {
+    const item = target?.key ? library.findItem(target.key) : null;
+    return [page, { ...target, path: item?.attachment?.path || target?.path || '', title: item?.title || '' }];
+  }));
+  return { ok: true, broken: false, bookmarks: readSidecarBookmarks(st.data), manualRefs };
+});
+
+ipcMain.handle('manual-reference-save', (_e, info) => {
+  const source = livePathOf(info);
+  const page = info?.page;
+  const target = info?.target;
+  if (!source || !Number.isSafeInteger(page) || page < 1 ||
+      (target && (!Number.isSafeInteger(target.page) || target.page < 1 ||
+        typeof target.path !== 'string' || (target.path && (!path.isAbsolute(target.path) ||
+          path.extname(target.path).toLowerCase() !== '.pdf'))))) return { ok: false, error: '对照位置无效' };
+  const item = target?.path ? library.findItemByPath(target.path) : null;
+  const reference = target ? { path: target.path, key: item?.key || '', page: target.page,
+    offset: Math.max(0, Math.min(1, Number(target.offset) || 0)) } : null;
+  const result = sidecar.update(source, (previous) => {
+    const manualRefs = { ...previous?.manualRefs };
+    if (reference) manualRefs[page] = reference;
+    else delete manualRefs[page];
+    return { ...previous, path: source, saved: Date.now(), pages: previous?.pages || [], manualRefs };
+  });
+  return result.ok ? { ok: true, reference } : { ok: false, error: result.error };
 });
 
 ipcMain.handle('bookmarks-save', (_e, info) => {
@@ -4129,6 +4159,22 @@ ipcMain.handle('copy-text', (_e, info) => {
 });
 
 ipcMain.handle('recognize-pdf-page', (_e, png) => recognizePng(png));
+
+function ocrDocument(info) {
+  return typeof info?.path === 'string' && path.isAbsolute(info.path) && path.extname(info.path).toLowerCase() === '.pdf' &&
+    Number.isSafeInteger(info.source?.size) && Number.isSafeInteger(info.source?.mtimeMs);
+}
+ipcMain.handle('pdf-ocr-read', (_e, info) => ocrDocument(info) ? search.readOcr(info.path, info.source) : {});
+ipcMain.handle('pdf-ocr-save', (_e, info) => {
+  if (!ocrDocument(info) || !Number.isSafeInteger(info.page) || info.page < 1 ||
+      !Array.isArray(info.items) || info.items.length > 15_000) return { ok: false, error: 'OCR 页面数据无效' };
+  const items = info.items.filter((item) => typeof item?.str === 'string' && item.str.length <= 200_000 &&
+    Array.isArray(item.transform) && item.transform.length === 6 && item.transform.every(Number.isFinite));
+  const text = items.map((item) => item.str + (item.hasEOL ? ' ' : '')).join('').trim();
+  if (!items.some((item) => item.ocr) || !text || text.length > 200_000 ||
+      Buffer.byteLength(JSON.stringify(items)) > 512 * 1024) return { ok: false, error: 'OCR 页面数据过大或为空' };
+  return search.saveOcr(info.path, info.source, info.page, text, items);
+});
 
 ipcMain.handle('copy-image', (_e, dataUrl) => {
   if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;base64,')) return { ok: false };

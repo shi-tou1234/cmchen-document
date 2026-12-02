@@ -1,7 +1,7 @@
 'use strict';
 /*
  * 检索补强探针：在真实渲染进程里验「库内筛选 + 合并检索」的新语法端到端。
- * 被 test-search.js 调用（路径由 test 侧注入）。
+ * 由 test-retrieval.js 的 reader-search 用例调用（路径由 test 侧注入）。
  */
 module.exports = `(async () => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

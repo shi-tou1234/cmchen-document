@@ -1,8 +1,16 @@
 'use strict';
 
-// ---------- PDF.js worker ----------
-if (window.pdfjsLib) {
-  window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdfjs/pdf.worker.min.js';
+// 进入文献库时延后加载 PDF.js，第一个 PDF 打开时共用一次初始化。
+let pdfJsLoading;
+function loadPdfJs() {
+  if (!pdfJsLoading) {
+    pdfJsLoading = import('./pdfjs/pdf.min.mjs').then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL('pdfjs/pdf.worker.min.mjs', document.baseURI).href;
+      window.pdfjsLib = lib;
+      return lib;
+    }).catch((err) => { pdfJsLoading = null; throw err; });
+  }
+  return pdfJsLoading;
 }
 
 function pdfDocumentOptions(data) {
@@ -12,6 +20,9 @@ function pdfDocumentOptions(data) {
     cMapUrl: new URL('cmaps/', assets).href,
     cMapPacked: true,
     standardFontDataUrl: new URL('standard_fonts/', assets).href,
+    iccUrl: new URL('iccs/', assets).href,
+    wasmUrl: new URL('wasm/', assets).href,
+    canvasMaxAreaInBytes: 48 * 1024 * 1024,
   };
 }
 
@@ -55,9 +66,12 @@ const App = window.App = {
     visible: new Set(),  // 当前视口内的页
     textCache: new Map(), // pageNum -> TextItem[]
     ocrPages: null,
+    ocrRestore: null,
+    pdfSource: null,
     styleCache: new Map(), // pageNum -> textContent.styles（取 ascent / fontFamily 用）
     search: { query: '', results: [], rects: new Map(), hits: [], hitIndex: -1 }, // rects: pageNum -> [{x,y,w,h}]
     sj: { byPage: new Map(), builtTo: 0 },  // 智能跳转：按页存的跨页行缓存 page → [{page,text,x,y,w,h,idx}]
+    manualRefs: {},
     bookmarks: [],   // 用户书签 [{page, at, label}]，存标注 sidecar
     bookmarksReady: null,   // 这一份文档的书签读盘 promise（首次操作前要等它）
     // 这一份文档的标注读盘结果：{ status: 'unknown'|'ok'|'missing'|'broken', annoPath, error }
@@ -233,6 +247,46 @@ function applyLayout() {
 // 正在渲染的页（任务未结束）。回收不能只看 rendered=true：
 // 快速跳页时上一组的任务还在跑，rendered 仍是 false，但它们已经分配了画布（R02）。
 const activeRenders = new Set();
+const rasterSizes = new Map();
+const MAX_PAGE_PIXELS = 8_000_000;
+const MAX_CACHED_PIXELS = 26_000_000;
+let rasterPixels = 0;
+
+function pageRaster(viewport, budget = MAX_PAGE_PIXELS) {
+  const scale = Math.min(window.devicePixelRatio || 1,
+    Math.sqrt(budget / (viewport.width * viewport.height)), 8192 / Math.max(viewport.width, viewport.height));
+  return {
+    width: Math.max(1, Math.floor(viewport.width * scale)),
+    height: Math.max(1, Math.floor(viewport.height * scale)),
+    transform: scale === 1 ? null : [scale, 0, 0, scale, 0, 0],
+  };
+}
+
+function untrackRaster(n) {
+  rasterPixels -= rasterSizes.get(n) || 0;
+  rasterSizes.delete(n);
+}
+
+function trackRaster(n, pixels) {
+  untrackRaster(n);
+  if (rasterPixels + pixels > MAX_CACHED_PIXELS && App.state.viewMode === 'scroll') {
+    const view = App.els.viewer.getBoundingClientRect();
+    for (const page of rasterSizes.keys()) {
+      if (activeRenders.has(page) || page === App.state.currentPage) continue;
+      const bounds = App.pageEl(page)?.getBoundingClientRect();
+      if (bounds && (bounds.bottom <= view.top || bounds.top >= view.bottom)) freePage(page);
+      if (rasterPixels + pixels <= MAX_CACHED_PIXELS) break;
+    }
+  }
+  rasterSizes.set(n, pixels);
+  rasterPixels += pixels;
+}
+
+function clearRasters() {
+  activeRenders.clear();
+  rasterSizes.clear();
+  rasterPixels = 0;
+}
 
 /*
  * 渲染串行化（滚动流畅度的关键）。
@@ -289,12 +343,13 @@ function pumpRenderQueue() {
 
 function startRender(n, el) {
   const s = App.state;
-  const dpr = window.devicePixelRatio || 1;
   const ps = pageScale(n);
   const viewport = el._pdfPage.getViewport({ scale: ps });
   const canvas = el.querySelector('canvas');
-  canvas.width = Math.floor(viewport.width * dpr);
-  canvas.height = Math.floor(viewport.height * dpr);
+  const raster = pageRaster(viewport);
+  trackRaster(n, raster.width * raster.height);
+  canvas.width = raster.width;
+  canvas.height = raster.height;
   canvas.style.width = Math.floor(viewport.width) + 'px';
   canvas.style.height = Math.floor(viewport.height) + 'px';
   const ctx = canvas.getContext('2d');
@@ -302,7 +357,7 @@ function startRender(n, el) {
   const gen = loadSeq;   // 切文档后旧任务的回写必须作废，否则会把新文档的页标成已渲染（空白页）
   const task = el._pdfPage.render({
     canvasContext: ctx, viewport,
-    transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null,
+    transform: raster.transform,
   });
   el._task = task;
   activeRenders.add(n);
@@ -335,6 +390,7 @@ App.renderQueueState = () => ({
   queued: renderQueue.length,
   active: Array.from(activeRenders),
   freePending: Array.from(freeTimers.keys()),
+  bitmapPixels: rasterPixels,
 });
 
 // 文本层（可选中 / 可朗读的透明文字）延后一点点铺：一页几百个 span + 一次强制重排，
@@ -355,6 +411,7 @@ function freePage(n) {
   if (!el) return;
   if (el._task) { try { el._task.cancel(); } catch (_) {} el._task = null; }
   activeRenders.delete(n);
+  untrackRaster(n);
   const canvas = el.querySelector('canvas');
   if (canvas) { canvas.width = 0; canvas.height = 0; }
   el._renderScale = 0;
@@ -462,6 +519,7 @@ function updateCurrentPage(n) {
     syncActiveTab();
     schedulePageReport();
     markCurrentThumb();
+    scheduleManualReference();
     scheduleRefFollow();   // v34：分屏跟随模式下参考页 = 正文下一页
   }
 }
@@ -607,7 +665,31 @@ window.addEventListener('pagehide', saveReadingPositionNow);
 // 旧的那次 await 晚回来时会把新文档 destroy 掉再把自己设成当前文档。
 let loadSeq = 0;
 let displayedTabId = null;
-const pdfOcrBySource = new WeakMap();  // 随标签原始字节释放，不写入 PDF 或会话文件
+const pdfOcrBySource = new WeakMap();  // 当前打开的标签复用 OCR 结果，磁盘缓存随索引管理
+const pdfOcrLoaded = new WeakSet();
+
+function restorePdfOcr(s, source, seq) {
+  if (!s.filePath || !s.pdfSource || pdfOcrLoaded.has(source)) return null;
+  const pages = s.ocrPages;
+  return window.pdfBridge.readPdfOcr({ path: s.filePath, source: s.pdfSource }).then((saved) => {
+    if (seq !== loadSeq || pages !== s.ocrPages) return;
+    pdfOcrLoaded.add(source);
+    for (const [key, items] of Object.entries(saved || {})) {
+      const n = Number(key);
+      if (pages.has(n) || n < 1 || n > s.numPages || !Array.isArray(items)) continue;
+      pages.set(n, { items, styles: null });
+      s.textCache.delete(n);
+      const el = App.pageEl(n);
+      if (el && s.rendered.get(n)) {
+        Promise.resolve(el._textPromise).then(() => {
+          if (seq !== loadSeq || App.pageEl(n) !== el) return;
+          el._textPromise = null;
+          return buildTextLayer(n);
+        }).catch(() => {});
+      }
+    }
+  }).catch(() => {});
+}
 // 搜索代际号：清空/换词后，旧的异步搜索必须立刻作废，
 // 否则它会在 await 之后把结果写回已经清空的状态（幽灵高亮 + 旧结果）。
 let searchSeq = 0;
@@ -624,15 +706,18 @@ async function loadPdf(data, fileName, smoke, meta) {
   const tabId = App.activeTabId;
   // v9：切文档前先停掉朗读，别让上一篇的声音念着新一篇的文字
   if (App.speakStop) App.speakStop();
+  let task;
   try {
     setStatus('解析中…');
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
     // PDF.js 会把传入 data 的底层 ArrayBuffer 转移给 worker，转移后原数组变成 detached。
     // 「导出副本」还要在主线程拿原始字节，所以传给 pdfjs 一份副本，bytes 自己留着。
-    const task = window.pdfjsLib.getDocument(pdfDocumentOptions(bytes.slice()));
+    const pdfjs = await loadPdfJs();
+    if (my !== loadSeq) return;
+    task = pdfjs.getDocument(pdfDocumentOptions(bytes.slice()));
     const pdfDoc = await task.promise;
     // 已经有更新的载入开始了：这份文档直接丢弃，别去 destroy 新文档
-    if (my !== loadSeq) { try { await pdfDoc.destroy(); } catch (_) {} return; }
+    if (my !== loadSeq) { try { await pdfDoc.loadingTask.destroy(); } catch (_) {} return; }
     // 销毁是异步的，而 await 期间共享的 s.pdfDoc / s.refDoc 可能已经被更新的载入换成别的文档。
     // 所以先把「要销毁的旧实例」抓在手里，恢复后不再从共享状态读它们。
     const prevPdf = s.pdfDoc;
@@ -640,16 +725,16 @@ async function loadPdf(data, fileName, smoke, meta) {
     // 切主文档时对照文档也要换：先作废还在跑的对照加载（它们要挂的是即将消失的旧文档），
     // 再销毁旧对照。放在销毁等待之前，新的主文档加载会自己再 ++，不会被这一跳误伤。
     refLoadSeq++;
-    if (prevPdf) { try { await prevPdf.destroy(); } catch (_) {} }
+    if (prevPdf) { try { await prevPdf.loadingTask.destroy(); } catch (_) {} }
     // 关键：销毁等待结束后必须再校验一次代际。等待期间用户可能又打开了 C 并已完成加载，
     // 旧调用在这里不退出的话会把已经显示的 C 换回 B，结尾的 syncActiveTab 还会把
     // C 的标签路径改成 B（第三轮审核 P2）。
-    if (my !== loadSeq) { try { await pdfDoc.destroy(); } catch (_) {} return; }
-    if (prevRef) { try { await prevRef.destroy(); } catch (_) {} }
-    if (my !== loadSeq) { try { await pdfDoc.destroy(); } catch (_) {} return; }
+    if (my !== loadSeq) { try { await pdfDoc.loadingTask.destroy(); } catch (_) {} return; }
+    if (prevRef) { try { await prevRef.loadingTask.destroy(); } catch (_) {} }
+    if (my !== loadSeq) { try { await pdfDoc.loadingTask.destroy(); } catch (_) {} return; }
     // 目标标签已经没了（关掉了它、或关掉了最后一个标签）：这次加载没有归宿。
     // 代际检查挡不住「关标签」——关标签不一定递增 loadSeq，所以这里再确认一次（R-v1.6d-03）。
-    if (tabId && !tabById(tabId)) { try { await pdfDoc.destroy(); } catch (_) {} return; }
+    if (tabId && !tabById(tabId)) { try { await pdfDoc.loadingTask.destroy(); } catch (_) {} return; }
     s.refDoc = null;
     s.refDocPages = 0;
 
@@ -670,19 +755,23 @@ async function loadPdf(data, fileName, smoke, meta) {
     s.refName = m.refName || '';
     s.fileName = fileName || '';
     s.filePath = m.filePath || '';
+    s.pdfSource = tabById(tabId)?.source || m.source || null;
+    s.ocrRestore = null;
     s.itemKey = m.itemKey || '';
     s.item = m.item || null;
     s.citation = m.citation || '';
     s.annos = new Map();
     s.rendered = new Map();
     s.pageZoom = new Map();   // 页级缩放属于上一份文档，不能跨文档
-    activeRenders.clear();   // 上一份文档的渲染任务随 pdfDoc 作废，别留在回收名单里
+    clearRasters();   // 上一份文档的渲染任务随 pdfDoc 作废，别留在回收名单里
     s.visible = new Set();
     s.textCache = new Map();
     s.styleCache = new Map();
+    s.ocrRestore = restorePdfOcr(s, source, my);
     s.search = { query: '', results: [], rects: new Map(), hits: [], hitIndex: -1 };
     s.sj = { byPage: new Map(), builtTo: 0 };   // 智能跳转行缓存随文档作废
     s.bookmarks = [];
+    s.manualRefs = {};
     s.bookmarksReady = null;
     searchSeq++;              // 作废上一份文档还在跑的搜索
     if (window.Anno && Anno.reset) Anno.reset();  // 撤销栈不能跨文档
@@ -746,6 +835,7 @@ async function loadPdf(data, fileName, smoke, meta) {
     renderTabs();
     if (smoke) runSmoke(fileName);
   } catch (err) {
+    if (task && s.pdfDoc?.loadingTask !== task) await task.destroy().catch(() => {});
     // 已经被更新的加载取代：失败信息不要盖掉新文档的状态栏
     if (my !== loadSeq) return;
     App.lastLoadError = String(err && err.stack || err);
@@ -791,10 +881,10 @@ function loadRichDoc(payload) {
   s.annoState = { status: 'unknown', annoPath: '', error: '' };
   s.annoBrokenNotified = false;
   try {
-    if (s.pdfDoc) { try { s.pdfDoc.destroy(); } catch (_) {} }
+    if (s.pdfDoc) { s.pdfDoc.loadingTask.destroy().catch(() => {}); }
     // 富文档没有分屏：对照文档一并释放，别让它挂在内存里
     refLoadSeq++;
-    if (s.refDoc) { try { s.refDoc.destroy(); } catch (_) {} }
+    if (s.refDoc) { s.refDoc.loadingTask.destroy().catch(() => {}); }
     s.refDoc = null; s.refDocPages = 0; s.refPath = ''; s.refName = '';
     if (App.io) { try { App.io.disconnect(); } catch (_) {} }
     if (App.vo) { try { App.vo.disconnect(); } catch (_) {} }
@@ -805,6 +895,8 @@ function loadRichDoc(payload) {
     s.pdfDoc = null;
     s.sourceBytes = null;
     s.ocrPages = null;
+    s.ocrRestore = null;
+    s.pdfSource = null;
     s.rotation = 0;   // 旋转只对 PDF 生效；富文档保持正向
     s.richPages = pages;
     s.numPages = Math.max(1, pages.length);
@@ -817,7 +909,7 @@ function loadRichDoc(payload) {
     s.annos = new Map();
     s.rendered = new Map();
     s.pageZoom = new Map();
-    activeRenders.clear();   // 上一份文档的渲染任务随 pdfDoc 作废，别留在回收名单里
+    clearRasters();   // 上一份文档的渲染任务随 pdfDoc 作废，别留在回收名单里
     s.visible = new Set();
     s.textCache = new Map();
     s.styleCache = new Map();
@@ -928,10 +1020,11 @@ function makeTab(payload) {
     };
   }
   const raw = payload.data;
-  const data = payload.deferred ? null : (raw instanceof Uint8Array ? raw.slice() : new Uint8Array(raw));
+  const data = payload.deferred ? null : (raw instanceof Uint8Array ? raw : new Uint8Array(raw));
   return {
     id: 'tab-' + (++App.tabSeq),
     kind: 'pdf',
+    source: payload.source || null,
     deferred: !!payload.deferred,
     fileName: payload.fileName || '未命名.pdf',
     filePath: payload.filePath || '',
@@ -988,6 +1081,7 @@ async function loadTab(tab) {
     tab.format = payload.format || '';
     tab.pages = payload.pages;
     tab.data = payload.data;
+    tab.source = payload.source || null;
   }
   if (tab.kind === 'rich') {
     loadRichDoc({
@@ -1038,9 +1132,9 @@ function closeDocument() {
   annoRestore = { gen: -1, path: '', sid: '', paths: null, promise: null };
   s.annoState = { status: 'unknown', annoPath: '', error: '' };
   s.annoBrokenNotified = false;
-  if (s.pdfDoc) { try { s.pdfDoc.destroy(); } catch (_) {} }
+  if (s.pdfDoc) { s.pdfDoc.loadingTask.destroy().catch(() => {}); }
   refLoadSeq++;
-  if (s.refDoc) { try { s.refDoc.destroy(); } catch (_) {} }
+  if (s.refDoc) { s.refDoc.loadingTask.destroy().catch(() => {}); }
   s.refDoc = null; s.refDocPages = 0; s.refPath = ''; s.refName = '';
   if (App.io) { try { App.io.disconnect(); } catch (_) {} }
   if (App.vo) { try { App.vo.disconnect(); } catch (_) {} }
@@ -1048,11 +1142,11 @@ function closeDocument() {
   if (window.Anno && Anno.reset) Anno.reset();   // 撤销栈不能跨文档
   if (App.speakStop) App.speakStop();            // v9：关文档别再念上一篇
   searchSeq++;
-  s.pdfDoc = null; s.sourceBytes = null; s.ocrPages = null; s.numPages = 0; s.currentPage = 1;
+  s.pdfDoc = null; s.sourceBytes = null; s.ocrPages = null; s.ocrRestore = null; s.pdfSource = null; s.numPages = 0; s.currentPage = 1;
   s.mode = 'pdf'; s.richPages = null; s.itemKey = ''; s.item = null; s.citation = '';
   s.fileName = ''; s.filePath = ''; s.startPage = 1;
   s.rotation = 0; s.refPage = 1;
-  s.annos = new Map(); s.rendered = new Map(); s.pageZoom = new Map(); activeRenders.clear(); s.visible = new Set(); s.textCache = new Map(); s.styleCache = new Map();
+  s.annos = new Map(); s.rendered = new Map(); s.pageZoom = new Map(); clearRasters(); s.visible = new Set(); s.textCache = new Map(); s.styleCache = new Map();
   s.search = { query: '', results: [], rects: new Map(), hits: [], hitIndex: -1 };
   if (App.els.pages) { App.els.pages.innerHTML = ''; App.els.pages.hidden = false; }
   const rv = $('doc-view');
@@ -1134,10 +1228,11 @@ async function openDocument(payload, opts) {
     } else {
       tab.kind = 'pdf';
       const raw = payload.data;
-      tab.data = raw instanceof Uint8Array ? raw.slice() : new Uint8Array(raw);
+      tab.data = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
       tab.pages = null;
     }
     tab.deferred = false;
+    tab.source = rich ? null : (payload.source || null);
     tab.fileName = payload.fileName || tab.fileName;
     tab.filePath = p;
     tab.itemKey = payload.itemKey || '';
@@ -1260,7 +1355,7 @@ async function pdfPageAt(n) {
 async function getTextContent(n) {
   const s = App.state;
   const ocr = s.ocrPages?.get(n);
-  if (ocr) {
+  if (ocr?.styles) {
     s.styleCache.set(n, ocr.styles);
     return ocr.items;
   }
@@ -1277,6 +1372,7 @@ async function getTextContent(n) {
   const items = recognized?.items || tc?.items || [];
   s.textCache.set(n, items);
   // styles 里带 ascent（字体上升高度，比例）与 fontFamily：文本层要按它摆盒子，不然盒子会和字错位
+  if (recognized && !recognized.styles) recognized.styles = tc?.styles || {};
   if (s.styleCache) s.styleCache.set(n, recognized?.styles || tc?.styles || {});
   return items;
 }
@@ -1498,6 +1594,7 @@ App.doSearch = async function (queryRaw, preferredPage = 0) {
   clearSearchHl();
   $('sb-search-results')?.replaceChildren();
   setStatus('搜索中…');
+  if (s.ocrRestore) await s.ocrRestore;
   for (let n = 1; n <= s.numPages; n++) {
     if (seq !== searchSeq) return;  // 已被新的搜索/清空取代，直接放弃
     const el = App.pageEl(n);
@@ -3528,7 +3625,14 @@ async function recognizePdfPage(n) {
       el._textPromise = null;
       await buildTextLayer(n);
     }
-    if (isCurrent()) toast('第 ' + n + ' 页已识别，可拖选文字或重新搜索');
+    if (isCurrent()) {
+      toast('第 ' + n + ' 页已识别，可拖选文字或重新搜索');
+      if (s.filePath && s.pdfSource) {
+        window.pdfBridge.savePdfOcr({ path: s.filePath, source: s.pdfSource, page: n, items }).then((saved) => {
+          if (isCurrent()) toast(saved?.ok ? '第 ' + n + ' 页已加入全文检索' : (saved?.error || 'OCR 缓存写入失败'));
+        }).catch(() => { if (isCurrent()) toast('OCR 缓存写入失败'); });
+      }
+    }
     return items;
   } catch (_) {
     if (isCurrent()) toast('第 ' + n + ' 页识别失败');
@@ -4234,7 +4338,12 @@ async function restoreAnnos(filePath, token) {
     App.state.bookmarksReady = (async () => {
       try {
         const bm = await window.pdfBridge.bookmarksLoad(filePath, annoOpts);
-        if (stillCurrent()) { App.state.bookmarks = (bm && bm.bookmarks) || []; renderBookmarks(); }
+        if (stillCurrent()) {
+          App.state.bookmarks = bm?.bookmarks || [];
+          App.state.manualRefs = bm?.manualRefs || {};
+          renderBookmarks();
+          scheduleManualReference();
+        }
       } catch (_) {}
     })();
     await App.state.bookmarksReady;
@@ -4586,6 +4695,60 @@ function refTotal() {
 }
 
 // 对照文档的标题与「跟随」开关：跨文档时跟随没有意义（两篇页码不对应），禁用并取消。
+let manualRefTimer = null;
+function scheduleManualReference() {
+  clearTimeout(manualRefTimer);
+  const s = App.state;
+  const pin = $('ref-pin');
+  if (!pin) return;
+  const target = s.manualRefs[s.currentPage];
+  pin.disabled = !s.filePath;
+  pin.classList.toggle('active', !!target);
+  pin.setAttribute('aria-pressed', String(!!target));
+  pin.title = target ? '取消固定本页对照' : '固定本页对照';
+  pin.setAttribute('aria-label', pin.title);
+  if (!s.split || s.mode !== 'pdf' || !target) return;
+  const seq = loadSeq, sourcePage = s.currentPage;
+  const isCurrent = () => seq === loadSeq && s.split && s.currentPage === sourcePage && s.manualRefs[sourcePage] === target;
+  manualRefTimer = setTimeout(async () => {
+    if (!isCurrent()) return;
+    ref.follow = false;
+    if ($('ref-follow')) $('ref-follow').checked = false;
+    if (target.path && target.path !== s.filePath && (!s.refDoc || s.refPath !== target.path)) {
+      if (!await loadRefDoc(target.path, target.title, { page: target.page, isCurrent })) return;
+    } else if ((!target.path || target.path === s.filePath) && s.refDoc) clearRefDoc();
+    if (!isCurrent()) return;
+    ref.pendingOffset = target.offset || 0;
+    refSetPage(target.page);
+  }, 140);
+}
+
+async function toggleManualReference() {
+  const s = App.state;
+  const seq = loadSeq;
+  if (!s.filePath || s.mode !== 'pdf' || !s.split) return;
+  const button = $('ref-pin');
+  if (button.disabled) return;
+  button.disabled = true;
+  const page = s.currentPage;
+  try {
+    await s.bookmarksReady;
+    if (seq !== loadSeq || s.currentPage !== page || !s.split) return;
+    const body = $('ref-body');
+    const target = s.manualRefs[page] ? null : {
+      path: s.refDoc ? s.refPath : '', page: ref.page,
+      offset: body.scrollTop / Math.max(1, body.scrollHeight - body.clientHeight),
+    };
+    const result = await window.pdfBridge.saveManualReference({ path: s.filePath, page, target, sessionId: annoRestore?.sid });
+    if (seq !== loadSeq) return;
+    if (!result?.ok) { toast(result?.error || '对照位置保存失败'); return; }
+    if (target) s.manualRefs[page] = { ...result.reference, title: s.refName };
+    else delete s.manualRefs[page];
+    toast(target ? '已固定本页对照' : '已取消固定本页对照');
+  } catch (_) { if (seq === loadSeq) toast('对照位置保存失败'); }
+  finally { if (seq === loadSeq) scheduleManualReference(); }
+}
+
 function updateRefHeader() {
   const s = App.state;
   const cross = !!s.refDoc;
@@ -4616,10 +4779,11 @@ async function loadRefDoc(path, name, opts) {
   if (!p || p === s.filePath) { clearRefDoc(); return true; }
   if (!window.pdfBridge || !window.pdfBridge.openDocPath) return false;
   const my = ++refLoadSeq;
+  const current = () => my === refLoadSeq && (!o.isCurrent || o.isCurrent());
   let payload = null;
   try { payload = await window.pdfBridge.openDocPath({ path: p }); }
   catch (err) { payload = { ok: false, error: err && err.message }; }
-  if (my !== refLoadSeq) return false;
+  if (!current()) return false;
   if (!payload || !payload.ok) {
     toast('打不开对照文献：' + ((payload && payload.error) || '未知错误'));
     clearRefDoc();
@@ -4632,17 +4796,24 @@ async function loadRefDoc(path, name, opts) {
   }
   const bytes = payload.data instanceof Uint8Array ? payload.data : new Uint8Array(payload.data);
   let doc = null;
-  try { doc = await window.pdfjsLib.getDocument(pdfDocumentOptions(bytes.slice())).promise; }
+  let task;
+  try {
+    const pdfjs = await loadPdfJs();
+    if (!current()) return false;
+    task = pdfjs.getDocument(pdfDocumentOptions(bytes));
+    doc = await task.promise;
+  }
   catch (_) {
-    if (my === refLoadSeq) { toast('对照文献解析失败'); clearRefDoc(); }
+    if (task) await task.destroy().catch(() => {});
+    if (current()) { toast('对照文献解析失败'); clearRefDoc(); }
     return false;
   }
-  if (my !== refLoadSeq) { try { await doc.destroy(); } catch (_) {} return false; }
+  if (!current()) { try { await doc.loadingTask.destroy(); } catch (_) {} return false; }
   // 旧对照文档的销毁是异步的。await 期间用户可能点了「用当前文档的另一页」或换了别的对照，
   // 代际号会变；等销毁结束必须再校验一次，否则已取消的加载会把文档重新挂回去。
   const old = s.refDoc;
-  if (old) { try { await old.destroy(); } catch (_) {} }
-  if (my !== refLoadSeq) { try { await doc.destroy(); } catch (_) {} return false; }
+  if (old) { try { await old.loadingTask.destroy(); } catch (_) {} }
+  if (!current()) { try { await doc.loadingTask.destroy(); } catch (_) {} return false; }
   s.refDoc = doc;
   s.refDocPages = doc.numPages;
   s.refPath = p;
@@ -4662,7 +4833,7 @@ App.loadRefDoc = loadRefDoc;
 function clearRefDoc() {
   const s = App.state;
   refLoadSeq++;
-  if (s.refDoc) { try { s.refDoc.destroy(); } catch (_) {} }
+  if (s.refDoc) { s.refDoc.loadingTask.destroy().catch(() => {}); }
   s.refDoc = null;
   s.refDocPages = 0;
   s.refPath = '';
@@ -4679,7 +4850,7 @@ App.clearRefDoc = clearRefDoc;
 function unloadRefDoc() {
   const s = App.state;
   refLoadSeq++;
-  if (s.refDoc) { try { s.refDoc.destroy(); } catch (_) {} }
+  if (s.refDoc) { s.refDoc.loadingTask.destroy().catch(() => {}); }
   s.refDoc = null;
   s.refDocPages = 0;
 }
@@ -4788,9 +4959,9 @@ async function refRender() {
   const avail = Math.max(160, body.clientWidth - 28);
   const scale = avail / base.width;
   const vp = page.getViewport({ scale, rotation: rot });
-  const dpr = window.devicePixelRatio || 1;
-  cv.width = Math.max(1, Math.floor(vp.width * dpr));
-  cv.height = Math.max(1, Math.floor(vp.height * dpr));
+  const raster = pageRaster(vp, 4_000_000);
+  cv.width = raster.width;
+  cv.height = raster.height;
   cv.style.width = Math.floor(vp.width) + 'px';
   cv.style.height = Math.floor(vp.height) + 'px';
   try {
@@ -4798,13 +4969,17 @@ async function refRender() {
     if (ref.task) { try { ref.task.cancel(); } catch (_) {} ref.task = null; }
     ref.task = page.render({
       canvasContext: cv.getContext('2d'), viewport: vp,
-      transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null,
+      transform: raster.transform,
     });
     await ref.task.promise;
   } catch (_) { return; }
   if (seq !== ref.seq) return;
   ref.task = null;
   cv.hidden = false;
+  if (ref.pendingOffset !== undefined) {
+    body.scrollTop = ref.pendingOffset * Math.max(0, body.scrollHeight - body.clientHeight);
+    delete ref.pendingOffset;
+  }
   if (empty) empty.hidden = true;
   const cnt = $('ref-count');
   if (cnt) cnt.textContent = '/ ' + total;
@@ -4845,6 +5020,7 @@ function syncSplitPane(opts) {
       refRender();   // 读 clientWidth 会强制同步布局，隐藏窗口里也不依赖 rAF
     }
   } else {
+    delete ref.pendingOffset;
     ref.seq++;   // 作废正在跑的参考页渲染
     if (ref.task) { try { ref.task.cancel(); } catch (_) {} ref.task = null; }
     // 关掉分屏就释放对照文档，别让它一直占着内存；refPath 保留，下次打开自动重载
@@ -4863,6 +5039,7 @@ App.setSplitView = function (on, opts) {
   if (want && hasDoc(s) && s.mode !== 'pdf') { toast('分屏参考视图只支持 PDF'); return false; }
   s.split = want;
   syncSplitPane();
+  scheduleManualReference();
   if (want && !hasDoc(s)) toast('已开启分屏，打开 PDF 后显示参考视图');
   // 设置面板自己会落盘，别再重复写一次（persist:false）
   if (o.persist !== false) {
@@ -5888,6 +6065,7 @@ function bind() {
   });
   // 跨文档对照：选另一篇文献挂到参考视图
   if (E.refPick) E.refPick.addEventListener('click', () => openRefPicker());
+  $('ref-pin')?.addEventListener('click', toggleManualReference);
   {
     const modal = $('ref-picker');
     const x = $('ref-picker-x'), c = $('ref-picker-close'), same = $('ref-picker-same');

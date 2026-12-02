@@ -2,9 +2,12 @@
 
 const path = require('node:path');
 const root = path.dirname(require.resolve('pdfjs-dist/package.json'));
+const assetDir = (name) => path.join(root, name).split(path.sep).join('/') + '/';
 
 module.exports = {
-  cMapUrl: path.join(root, 'cmaps') + path.sep,
+  cMapUrl: assetDir('cmaps'),
   cMapPacked: true,
-  standardFontDataUrl: path.join(root, 'standard_fonts') + path.sep,
+  standardFontDataUrl: assetDir('standard_fonts'),
+  iccUrl: assetDir('iccs'),
+  wasmUrl: assetDir('wasm'),
 };

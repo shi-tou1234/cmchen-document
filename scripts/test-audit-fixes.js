@@ -3,7 +3,7 @@
  * 审核报告（B01–B12）与复查报告（R01–R04）的修复回归。
  *
  * 这里只放「纯逻辑 / 受控时序」部分，真实 Electron 的界面与几何检查分别在：
- *   B06 列表列位  → scripts/test-reading-progress.js
+ *   B06 列表列位  → scripts/test-reading.js reading-progress
  *   B07/R02 对开位图与快速跳页 → scripts/test-two-page.js
  *   B08 富文档对开 → scripts/probe-richdoc.js（test-richdoc.js 驱动）
  *   B09 跨页反查  → scripts/test-smart-jump.js

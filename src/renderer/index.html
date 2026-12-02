@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' data:;" />
+        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' data:;" />
   <title>Trove</title>
   <link rel="stylesheet" href="styles.css" />
   <!-- KaTeX：笔记公式渲染。资源由 npm run copy-pdfjs 拷入 renderer/katex/；
@@ -299,6 +299,7 @@
       </label>
       <span class="grow"></span>
       <button id="ref-pick" class="ref-btn" title="选择另一篇文献作为对照（跨文档）">⇄</button>
+      <button id="ref-pin" class="ref-btn" title="固定本页对照" aria-label="固定本页对照" aria-pressed="false">⌖</button>
       <button id="ref-close" class="ref-btn" title="关闭分屏">✕</button>
     </header>
     <div id="ref-body">
@@ -1202,8 +1203,6 @@
     </div>
   </div>
 
-  <!-- PDF.js UMD 构建，暴露全局 pdfjsLib；worker 文件同目录 -->
-  <script src="pdfjs/pdf.min.js"></script>
   <script src="../creators.js"></script>
   <script src="../query.js"></script>
   <script src="../advsearch.js"></script>

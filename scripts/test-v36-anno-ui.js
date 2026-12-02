@@ -11,7 +11,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const pdfjs = require('pdfjs-dist/build/pdf.js');
+const pdfjs = require('pdfjs-dist/legacy/build/pdf.mjs');
 const JSZip = require('jszip');
 const { runProbe } = require('./probe-runner');
 
@@ -359,7 +359,7 @@ function ok(name, cond, detail) {
       let doc = null;
       try { doc = await pdfjs.getDocument({ data: new Uint8Array(fs.readFileSync(outPath)), verbosity: 0 }).promise; } catch (_) {}
       ok('导出副本能被 pdfjs 重新打开', !!doc);
-      if (doc) { ok('页数不变', doc.numPages === 3, doc.numPages); await doc.destroy(); }
+      if (doc) { ok('页数不变', doc.numPages === 3, doc.numPages); await doc.loadingTask.destroy(); }
     }
 
     const zipPath = res.zipPath;

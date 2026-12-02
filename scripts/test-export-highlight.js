@@ -8,7 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const pdfjs = require('pdfjs-dist/build/pdf.js');
+const pdfjs = require('pdfjs-dist/legacy/build/pdf.mjs');
 const { runProbe } = require('./probe-runner');
 
 const ROOT = path.join(__dirname, '..');
@@ -72,6 +72,7 @@ function hexToRgb(hex) {
       const want = hexToRgb(probeRes.color);
       const near = (a, b) => Math.abs(a - b) < 0.02;
       const hit = want && fills.some((args) => {
+        if (typeof args[0] === 'string') return hexToRgb(args[0])?.every((v, i) => near(v, want[i]));
         const rgb = Array.isArray(args[0]) ? args[0] : args;
         if (rgb.length < 3) return false;
         // pdfjs 的 setFillRGBColor 参数既可能是 0–1 浮点，也可能是 0–255 整数
@@ -80,7 +81,7 @@ function hexToRgb(hex) {
       });
       ok('导出页含高亮填充色', !!hit, JSON.stringify({ want, fills: fills.slice(0, 6) }));
       ok('高亮矩形尺寸有效', !!probeRes.rect && probeRes.rect.w > 0 && probeRes.rect.h > 0, JSON.stringify(probeRes.rect));
-      await doc.destroy();
+      await doc.loadingTask.destroy();
     }
   }
 

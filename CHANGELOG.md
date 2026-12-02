@@ -5,7 +5,7 @@
 > 当前版本 **1.8.0**（2026-12-02；package.json、锁文件、README、指南与架构说明同步）。
 > 1.7.0 及更早的条目为历史记录：2026-11-08 的「批次 A–D」只是同一版本内的改动记录，不是发版版本号。
 
-## 1.8.0 · 2026-12-02（扫描页 OCR、Office 原文件与文档转换保真）
+## 1.8.0 · 2026-12-02（扫描页 OCR、Office 原文件、Electron 45 与检索索引）
 
 本版新增 Windows 离线扫描页文字识别；Office 文档可以直接用系统应用打开原文件，转换搬到后台线程；
 PDF 图片、选区与长文档加载的几处错位一并修掉。
@@ -63,7 +63,15 @@ PDF 图片、选区与长文档加载的几处错位一并修掉。
 
 - 设置「高级」不再放「开发者工具」按钮（`Ctrl+Shift+I` 仍可用），指南与 README 同步。
 
-回归：`test-docconvert` 全通过（PPTX 页序与全文页码、EPUB 编码章节 / 封面 / 搜索页码、DOCX 对齐与手动分页、ODT 正文与幻灯片插图、HTML 格式 .doc 重开）；`test-pdf-ocr` 覆盖识别、几何、拖选、复制、页内搜索、页复制、标签恢复、旋转与混合页；`test-imageview` 25、`test-textlayer-select` 18（含引用高亮层透传、字形边缘起拖两项新断言）、`test-search-highlight` 16、`test-pdf-cmap` 2、`test-richdoc` 46、`test-session-restore` 10；`test-packaged` 17（在 `build/Trove-1.8.0-portable.exe` 上跑，解包目录、便携版与安装包的版本元数据均为 1.8.0）。
+### 八、运行库升级与检索索引（同日追加）
+
+- 升级 Electron 45.5.0 和 PDF.js 6.5.438。文献库启动时延后加载 PDF.js，打开首份 PDF 才加载模块与 Worker。升级后沿用原生批注导入、导出副本和批注恢复。
+- 全文检索增加可重建的 SQLite 候选索引，支持中文一字和双字查询。匹配、评分和检索结果跳页沿用现有规则。
+- 离线 OCR 结果加入页级全文索引，重开 PDF 时恢复选字，原始 PDF 保持原样。
+- 阅读器控制单页位图尺寸与离屏位图缓存，分屏增加按正文页固定参考位置。
+- 19 个阅读会话、检索和综述脚本合并成 3 组。大量索引的对照压测按需运行。
+
+回归：`node scripts/run-tests.js` 11/11 套件通过（`test-reading` / `test-retrieval` / `test-research-notes` / `test-pdf-cmap` / `test-pdf-ocr` / `test-textlayer-select` / `test-reader-rotate-split` / `test-native-annos` / `test-export-highlight` / `test-backup-restore` / `test-bridge-contract`）；`test-packaged` 18/18（在 `build/Trove-1.8.0-portable.exe` 上跑，新增「打包产物实际使用 SQLite 页级候选索引」断言；解包目录、便携版与安装包的版本元数据均为 1.8.0）。
 
 ## 1.7.2 · 2026-11-30（检索、备份与阅读位置的可靠性修复）
 

@@ -10,7 +10,7 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const JSZip = require('jszip');
-const pdfjs = require('pdfjs-dist/build/pdf.js');
+const pdfjs = require('pdfjs-dist/legacy/build/pdf.mjs');
 
 const ROOT = path.join(__dirname, '..');
 const SAMPLE = path.join(ROOT, 'assets', 'sample.pdf');
@@ -125,15 +125,25 @@ function ok(name, cond, detail) {
       }
       const want = [1, 235 / 255, 59 / 255]; // 探针里写入的 #ffeb3b
       const hit = fills.some((args) => {
+        if (typeof args[0] === 'string') return args[0].toLowerCase() === '#ffeb3b';
         const rgb = Array.isArray(args[0]) ? args[0] : args;
         if (!rgb || rgb.length < 3) return false;
         const scale = Math.max(+rgb[0], +rgb[1], +rgb[2]) > 1 ? 255 : 1;
         return want.every((v, i) => Math.abs(+rgb[i] / scale - v) < 0.02);
       });
       ok('打包导出的 PDF 含高亮填充', hit, JSON.stringify(fills.slice(0, 4)));
-      await doc.destroy();
+      await doc.loadingTask.destroy();
     }
   }
+
+  const candidatePath = path.join(dataDir, 'fulltext', 'candidates.sqlite');
+  if (fs.existsSync(candidatePath)) {
+    const db = new (require('node:sqlite').DatabaseSync)(candidatePath, { readOnly: true });
+    try {
+      const result = db.prepare('SELECT count(*) AS count FROM body_fts WHERE body_fts MATCH ?').get('sam');
+      ok('打包产物实际使用 SQLite 页级候选索引', result.count > 0);
+    } finally { db.close(); }
+  } else ok('打包产物实际使用 SQLite 页级候选索引', false, '候选索引文件没有生成');
 
   console.log('[packaged] ' + (fail ? 'FAIL (' + fail + '/' + (pass + fail) + ')' : 'PASS (' + pass + ')'));
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}

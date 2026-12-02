@@ -25,7 +25,7 @@
  * 仍然只能靠 /Annots，那部分确实无法恢复。
  *
  * 坐标：PDF 用户空间（左下原点）→ 页面单位坐标（左上原点），统一走
- * PageViewport.convertToViewportPoint / convertToViewportRectangle，页面旋转和
+ * PageViewport.convertToViewportPoint，页面旋转和
  * CropBox 由 PDF.js 自己处理，不手写三角函数。
  */
 const NativeAnnos = window.NativeAnnos = (() => {
@@ -53,6 +53,18 @@ const NativeAnnos = window.NativeAnnos = (() => {
     }
     if (x1 === Infinity) return null;
     return { x: x1, y: y1, w: Math.max(0, x2 - x1), h: Math.max(0, y2 - y1) };
+  }
+
+  function viewportPoints(vp, points) {
+    const convert = (x, y) => {
+      const [left, top] = vp.convertToViewportPoint(x, y);
+      return { x: left, y: top };
+    };
+    if (!points?.length) return [];
+    if (typeof points[0] !== 'number') return points.map((point) => convert(point.x, point.y));
+    const result = [];
+    for (let i = 0; i + 1 < points.length; i += 2) result.push(convert(points[i], points[i + 1]));
+    return result;
   }
 
   function overlap(a, b) {
@@ -104,19 +116,15 @@ const NativeAnnos = window.NativeAnnos = (() => {
     if (!sub) return null;
     const color = hexOf(a.color) || DEFAULTS[sub] || '#ffd84d';
     const rects = () => {
-      const quads = Array.isArray(a.quadPoints) ? a.quadPoints : null;
-      if (quads && quads.length) {
-        // quadPoints 给的是 PDF 用户空间坐标（左下原点），必须逐点转成页面坐标；
-        // 直接把 y=700 当屏幕坐标会把高亮画到页面外面去。
-        const out = quads.map((q) => boxOf((q || []).map((p) => {
-          const v = vp.convertToViewportPoint(p.x, p.y);
-          return { x: v[0], y: v[1] };
-        }))).filter((b) => b && b.w > 0.5 && b.h > 0.5);
-        if (out.length) return out;
-      }
-      const r = vp.convertToViewportRectangle(a.rect);
-      const b = { x: Math.min(r[0], r[2]), y: Math.min(r[1], r[3]), w: Math.abs(r[2] - r[0]), h: Math.abs(r[3] - r[1]) };
-      return b.w > 0.5 && b.h > 0.5 ? [b] : [];
+      const points = a.quadPoints;
+      const quads = [];
+      if (typeof points?.[0] === 'number') {
+        for (let i = 0; i + 7 < points.length; i += 8) quads.push(points.subarray?.(i, i + 8) || points.slice(i, i + 8));
+      } else if (Array.isArray(points)) quads.push(...points);
+      const boxes = quads.map((quad) => boxOf(viewportPoints(vp, quad))).filter((box) => box?.w > 0.5 && box.h > 0.5);
+      if (boxes.length) return boxes;
+      const box = boxOf(viewportPoints(vp, a.rect));
+      return box?.w > 0.5 && box.h > 0.5 ? [box] : [];
     };
     // PDF.js 3.x 把评论 / 作者放在 contentsObj / titleObj 里（不是 contents / title），
     // 两者都兼容一下，老版本或自定义探针传进来的扁平字段也能读。
@@ -136,16 +144,17 @@ const NativeAnnos = window.NativeAnnos = (() => {
       return sh;
     }
     if (sub === 'Text') {
-      const r = vp.convertToViewportRectangle(a.rect);
+      const rect = boxOf(viewportPoints(vp, a.rect));
+      if (!rect) return null;
       return {
-        tool: 'note', color, width: 1, at: { x: Math.min(r[0], r[2]), y: Math.min(r[1], r[3]) },
+        tool: 'note', color, width: 1, at: { x: rect.x, y: rect.y },
         text: comment, tags: [], nativeId: String(a.id || ''), nativeType: sub,
       };
     }
     if (sub === 'FreeText') {
-      const r = vp.convertToViewportRectangle(a.rect);
-      const x = Math.min(r[0], r[2]), y = Math.min(r[1], r[3]);
-      const h = Math.abs(r[3] - r[1]);
+      const rect = boxOf(viewportPoints(vp, a.rect));
+      if (!rect) return null;
+      const { x, y, h } = rect;
       return {
         tool: 'text', color, at: { x, y: y + Math.min(4, h * 0.1) },
         size: Math.max(8, Math.min(36, Math.round(h * 0.7) || 14)),
@@ -157,7 +166,7 @@ const NativeAnnos = window.NativeAnnos = (() => {
       const w = (a.borderStyle && a.borderStyle.width) || 2;
       const shapes = [];
       strokes.forEach((stroke, i) => {
-        const pts = (stroke || []).map((p) => vp.convertToViewportPoint(p.x, p.y)).map((q) => ({ x: q[0], y: q[1] }));
+        const pts = viewportPoints(vp, stroke).filter((point) => Number.isFinite(point.x) && Number.isFinite(point.y));
         if (!pts.length) return;
         shapes.push({
           tool: 'pen', color, width: Math.max(1, Math.min(12, w)), pts, tags: [],
@@ -167,15 +176,16 @@ const NativeAnnos = window.NativeAnnos = (() => {
       return shapes.length ? shapes : null;
     }
     if (sub === 'Square') {
-      const r = vp.convertToViewportRectangle(a.rect);
+      const rect = boxOf(viewportPoints(vp, a.rect));
+      if (!rect) return null;
       return {
         tool: 'rect', color, width: (a.borderStyle && a.borderStyle.width) || 2,
-        a: { x: Math.min(r[0], r[2]), y: Math.min(r[1], r[3]) },
-        b: { x: Math.max(r[0], r[2]), y: Math.max(r[1], r[3]) },
+        a: { x: rect.x, y: rect.y },
+        b: { x: rect.x + rect.w, y: rect.y + rect.h },
         tags: [], nativeId: String(a.id || ''), nativeType: sub,
       };
     }
-    if (sub === 'Line' && Array.isArray(a.lineCoordinates) && a.lineCoordinates.length >= 4) {
+    if (sub === 'Line' && a.lineCoordinates?.length >= 4) {
       const p1 = vp.convertToViewportPoint(a.lineCoordinates[0], a.lineCoordinates[1]);
       const p2 = vp.convertToViewportPoint(a.lineCoordinates[2], a.lineCoordinates[3]);
       return {
@@ -286,13 +296,15 @@ const NativeAnnos = window.NativeAnnos = (() => {
     let files = null;
     try { files = await pdfDoc.getAttachments(); } catch (_) { return null; }
     if (!files) return null;
-    const hit = files[EMBED_NAME]
-      || Object.keys(files).map((k) => files[k]).find((f) => f && /^trove-annotations/.test(String(f.filename || '')));
-    if (!hit || !hit.content) return null;
+    const entries = files instanceof Map ? [...files] : Object.entries(files);
+    const found = entries.find(([id]) => id === EMBED_NAME)
+      || entries.find(([, file]) => /^trove-annotations/.test(String(file?.filename || '')));
+    if (!found) return null;
+    const [id, file] = found;
     try {
-      const text = typeof TextDecoder === 'function'
-        ? new TextDecoder('utf-8').decode(hit.content)
-        : Buffer.from(hit.content).toString('utf8');
+      const bytes = file.content || await pdfDoc.getAttachmentContent(id);
+      if (!bytes) return null;
+      const text = new TextDecoder('utf-8').decode(bytes);
       const data = JSON.parse(text);
       if (!data || !Array.isArray(data.pages)) return null;
       const pages = [];

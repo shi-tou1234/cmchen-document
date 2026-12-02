@@ -32,13 +32,19 @@ async function readAttachments(file) {
   let pdfjs;
   try {
     console.log = () => {};
-    pdfjs = require('pdfjs-dist/legacy/build/pdf.js');
+    pdfjs = require('pdfjs-dist/legacy/build/pdf.mjs');
   } finally {
     console.log = realLog;
   }
   const data = new Uint8Array(fs.readFileSync(file));
   const doc = await pdfjs.getDocument({ data, isEvalSupported: false }).promise;
-  try { return await doc.getAttachments(); } finally { try { await doc.destroy(); } catch (_) {} }
+  try {
+    const files = await doc.getAttachments();
+    const found = files instanceof Map ? files : new Map(Object.entries(files || {}));
+    const id = 'trove-annotations.json';
+    const file = found.get(id);
+    return { names: [...found.keys()], content: file?.content || (file && await doc.getAttachmentContent(id)) };
+  } finally { await doc.loadingTask.destroy(); }
 }
 
 async function makeFixture(file) {
@@ -172,10 +178,9 @@ async function makeFixture(file) {
   if (res.outPath && fs.existsSync(res.outPath)) {
     // pdf-lib 只写不读，读回来用 PDF.js（和渲染层同一条路径，顺带证明它认得这份附件）
     const atts = await readAttachments(res.outPath);
-    const hit = atts['trove-annotations.json'];
-    ok('副本里带 trove-annotations.json', !!hit, Object.keys(atts).join(','));
-    if (hit) {
-      const data = JSON.parse(Buffer.from(hit.content).toString('utf8'));
+    ok('副本里带 trove-annotations.json', !!atts.content, atts.names.join(','));
+    if (atts.content) {
+      const data = JSON.parse(Buffer.from(atts.content).toString('utf8'));
       ok('内嵌数据可解析', !!data && Array.isArray(data.pages), Object.prototype.toString.call(data));
       const shapes = (data.pages || []).flatMap((p) => p.shapes || []);
       ok('内嵌数据条数与导出条数一致', shapes.length === 11, shapes.length);

@@ -35,7 +35,7 @@ const CONTROLS = {
   'btn-print': 'read-output',
   'btn-rotate-left': 'read-rotate', 'btn-rotate-right': 'read-rotate',
   'btn-split': 'read-split', 'ref-prev': 'read-split', 'ref-next': 'read-split',
-  'ref-page': 'read-split', 'ref-follow': 'read-split', 'ref-pick': 'read-split', 'ref-close': 'read-split',
+  'ref-page': 'read-split', 'ref-follow': 'read-split', 'ref-pick': 'read-split', 'ref-pin': 'read-split', 'ref-close': 'read-split',
   'ref-picker-q': 'read-split', 'ref-picker-same': 'read-split',
   'ref-picker-x': 'read-split', 'ref-picker-close': 'read-split',
   'portal-cand': 'read-overview', 'overview-x': 'read-overview', 'overview-close': 'read-overview',

@@ -17,6 +17,8 @@ fulltext.init(dataDir);
 
 const CMDS = {
   search: (args) => fulltext.search(args[0]),
+  readOcr: (args) => fulltext.readOcr(...args),
+  saveOcr: (args) => fulltext.saveOcr(...args),
   stats: () => fulltext.stats(),
   // 批量新鲜度：状态面板要给每个条目比一次 mtime + size，放这里做才不占主进程
   freshness: (args) => {
@@ -31,27 +33,9 @@ const CMDS = {
   clear: () => fulltext.clear(),
   removeForPath: (args) => fulltext.removeForPath(args[0]),
   // 附件改名 / 重新定位后，索引文件跟着搬家（路径哈希变了）
-  moveIndex: (args) => moveIndex(args[0], args[1]),
+  moveIndex: (args) => fulltext.moveIndex(args[0], args[1]),
   ping: () => ({ ok: true, dir: fulltext.dirPath() }),
 };
-
-function moveIndex(oldPath, newPath) {
-  if (!oldPath || !newPath) return { ok: false, error: '缺少路径' };
-  const from = fulltext.fileFor(oldPath);
-  const to = fulltext.fileFor(newPath);
-  if (from === to) return { ok: true, moved: false };
-  let raw;
-  try { raw = require('fs').readFileSync(from, 'utf8'); } catch (_) { return { ok: true, moved: false }; }
-  try {
-    const entry = JSON.parse(raw);
-    entry.path = newPath;
-    require('./atomic-file').atomicWrite(to, JSON.stringify(entry));
-    try { require('fs').unlinkSync(from); } catch (_) {}
-    return { ok: true, moved: true };
-  } catch (err) {
-    return { ok: false, error: String((err && err.message) || err) };
-  }
-}
 
 parentPort.on('message', async (msg) => {
   if (!msg || typeof msg.id !== 'number') return;

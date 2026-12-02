@@ -1,7 +1,7 @@
 'use strict';
 /*
  * 库级全文索引（v11）。
- * - 用 pdfjs-dist 在主进程直接抽取文本，不依赖渲染窗口，也不引入 SQLite/原生模块。
+ * - 文本抽取与可重建的 SQLite 候选索引由搜索 Worker 处理。
  * - 每个 PDF 一个 JSON：<dataDir>/fulltext/<sha1(path)>.json，按 mtime+size 判断是否需要重建。
  * - 搜索只读索引，不碰原 PDF；索引丢了可以重建，因此备份不包含索引。
  * - 大文档限制单页/总字符数，避免一个 2000 页扫描件把内存吃穿。
@@ -13,6 +13,7 @@ const docconvert = require('./docconvert.js');
 const query = require('./query.js');
 const { atomicWrite } = require('./atomic-file');
 const pdfFontResources = require('./pdf-font-resources');
+const { Candidates, INDEX_FILE } = require('./fulltext-candidates');
 
 const VERSION = 1;
 const MAX_CHARS_PER_PAGE = 200000;
@@ -23,9 +24,19 @@ let busy = Promise.resolve();
 let running = false;
 let indexGeneration = 0;
 const entryCache = new Map(); // filePath -> { stamp, entry }
+let candidates = null;
+let candidatesUnavailable = false;
+
+function discardCandidates(err) {
+  if (candidates) try { candidates.close(); } catch (_) {}
+  candidates = null;
+  candidatesUnavailable = !!err;
+  if (err) console.warn('[search] 候选索引不可用，继续按页检索：', err.message);
+}
 
 function init(dataDir) {
   indexGeneration++;
+  discardCandidates();
   const base = dataDir || require('os').tmpdir();
   DIR = path.join(base, 'fulltext');
   try { fs.mkdirSync(DIR, { recursive: true }); } catch (_) {}
@@ -49,11 +60,11 @@ function statOf(p) {
 
 function readEntryFile(f) {
   let st;
-  try { st = fs.statSync(f); } catch (_) { entryCache.delete(f); return null; }
+  try { st = fs.statSync(f); } catch (_) { if (entryCache.delete(f)) candidates?.invalidate(); return null; }
   const stamp = st.size + ':' + st.mtimeMs + ':' + st.ctimeMs;
   const hit = entryCache.get(f);
   if (hit && hit.stamp === stamp) { entryCache.delete(f); entryCache.set(f, hit); return hit.entry; }
-  entryCache.delete(f);
+  if (entryCache.delete(f)) candidates?.invalidate();
   try {
     const raw = fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '');
     const entry = JSON.parse(raw);
@@ -76,6 +87,7 @@ function writeIndex(pdfPath, entry) {
   const f = fileFor(pdfPath);
   atomicWrite(f, JSON.stringify(entry));
   entryCache.delete(f);
+  candidates?.invalidate();
 }
 
 function isFresh(pdfPath) {
@@ -84,7 +96,7 @@ function isFresh(pdfPath) {
   const entry = readIndex(pdfPath);
   if (!entry || entry.size !== st.size || entry.mtimeMs !== st.mtimeMs || entry.error) return false;
   const format = docconvert.extOf(pdfPath);
-  if (format === 'pdf') return entry.pages.length > 0 || entry.pdfFontResources === true;
+  if (format === 'pdf') return !entry.ocrOnly && (entry.pages.length > 0 || entry.pdfFontResources === true);
   if (format === 'epub') return entry.epubSpine === true;
   if (format === 'pptx') return entry.pptxSlideOrder === true;
   return true;
@@ -96,20 +108,20 @@ async function extractPages(pdfPath) {
     const ext = await docconvert.extractText(pdfPath);
     return { pages: ext.pages, chars: ext.chars, numPages: ext.numPages };
   }
-  const pdfjs = require('pdfjs-dist/build/pdf.js');
+  const pdfjs = require('pdfjs-dist/legacy/build/pdf.mjs');
   const data = new Uint8Array(fs.readFileSync(pdfPath));
-  const doc = await pdfjs.getDocument({
+  const task = pdfjs.getDocument({
     data,
     ...pdfFontResources,
     useWorkerFetch: false,
-    isEvalSupported: false,
     disableFontFace: true,
     useSystemFonts: false,
     verbosity: 0,
-  }).promise;
+  });
   const pages = [];
   let total = 0;
   try {
+    const doc = await task.promise;
     for (let n = 1; n <= doc.numPages; n++) {
       if (total >= MAX_CHARS_TOTAL) break;
       const page = await doc.getPage(n);
@@ -123,10 +135,10 @@ async function extractPages(pdfPath) {
       total += text.length;
       if (text) pages.push({ page: n, text });
     }
+    return { pages, chars: total, numPages: doc.numPages };
   } finally {
-    try { await doc.destroy(); } catch (_) {}
+    await task.destroy().catch(() => {});
   }
-  return { pages, chars: total, numPages: doc.numPages };
 }
 
 async function indexFile(pdfPath, opts, generation = indexGeneration) {
@@ -148,19 +160,31 @@ async function indexFile(pdfPath, opts, generation = indexGeneration) {
     const ext = await extractPages(abs);
     if (generation !== indexGeneration) return canceled;
     const format = docconvert.extOf(abs);
+    const stored = readIndex(abs);
+    const ocr = sameSource(stored, st) ? stored.ocr : null;
+    let resultPages = ext.pages;
+    let chars = ext.chars;
+    if (ocr) {
+      const pages = new Map(ext.pages.map((page) => [page.page, page]));
+      for (const [page, recognized] of Object.entries(ocr)) pages.set(+page, { page: +page, text: recognized.text });
+      resultPages = [...pages.values()].sort((a, b) => a.page - b.page);
+      chars = resultPages.reduce((sum, page) => sum + page.text.length, 0);
+    }
     const entry = {
       version: VERSION, path: abs, size: st.size, mtimeMs: st.mtimeMs,
-      indexedAt: Date.now(), numPages: ext.numPages, pages: ext.pages, chars: ext.chars,
+      indexedAt: Date.now(), numPages: ext.numPages, pages: resultPages, chars, ocr: ocr || undefined,
       pdfFontResources: format === 'pdf' || undefined,
       epubSpine: format === 'epub' || undefined,
       pptxSlideOrder: format === 'pptx' || undefined,
     };
     writeIndex(abs, entry);
-    return { ok: true, path: abs, pages: ext.pages.length, numPages: ext.numPages, chars: ext.chars, ms: Date.now() - started };
+    return { ok: true, path: abs, pages: resultPages.length, numPages: ext.numPages, chars, ms: Date.now() - started };
   } catch (err) {
     if (generation !== indexGeneration) return canceled;
     const message = String(err && err.message ? err.message : err);
     try {
+      const previous = readIndex(abs);
+      if (sameSource(previous, st) && previous.ocr) return { ok: false, path: abs, error: message };
       writeIndex(abs, {
         version: VERSION, path: abs, size: st.size, mtimeMs: st.mtimeMs,
         indexedAt: Date.now(), error: message, pages: [], chars: 0,
@@ -168,6 +192,34 @@ async function indexFile(pdfPath, opts, generation = indexGeneration) {
     } catch (_) {}
     return { ok: false, path: abs, error: message };
   }
+}
+
+function sameSource(left, right) {
+  return !!left && !!right && left.size === right.size && left.mtimeMs === right.mtimeMs;
+}
+
+function readOcr(pdfPath, source) {
+  const entry = readIndex(pdfPath);
+  if (!entry?.ocr || !sameSource(entry, source) || !sameSource(source, statOf(pdfPath))) return {};
+  return Object.fromEntries(Object.entries(entry.ocr).map(([page, data]) => [page, data.items]));
+}
+
+function saveOcr(pdfPath, source, page, text, items) {
+  const stat = statOf(pdfPath);
+  if (!sameSource(stat, source)) return { ok: false, error: '文件已更新，请重新打开后再识别' };
+  const previous = readIndex(pdfPath);
+  const entry = sameSource(previous, stat) && !previous.error ? previous : {
+    version: VERSION, path: pdfPath, ...stat, pages: [], ocrOnly: true,
+  };
+  const ocr = { ...entry.ocr, [page]: { text, items } };
+  if (Buffer.byteLength(JSON.stringify(ocr)) > 8 * 1024 * 1024) {
+    return { ok: false, error: '已达到该文档的 OCR 缓存容量' };
+  }
+  const pages = [...entry.pages.filter((current) => current.page !== page), { page, text }]
+    .sort((a, b) => a.page - b.page);
+  writeIndex(pdfPath, { ...entry, indexedAt: Date.now(), pages, ocr,
+    chars: pages.reduce((sum, item) => sum + item.text.length, 0) });
+  return { ok: true };
 }
 
 function enqueue(fn) {
@@ -221,15 +273,23 @@ function search(queryStr) {
   const free = (ast.freeTokens && ast.freeTokens.length) ? ast.freeTokens : tokens;
   // 只有字段限定、没有正文词时，全文索引没有可搜的东西；由 main.js 的
   // fulltextResults 走条目级字段过滤，这里直接返回空。
-  if (!free.length) return { ok: true, query: raw, results: [], stats: stats(), ast };
+  if (!tokens.length) return { ok: true, query: raw, results: [], stats: stats(), ast };
   const results = [];
+  let matches = null;
+  try {
+    if (!candidates && !candidatesUnavailable) candidates = new Candidates(dirPath(), readEntryFile, query.fold);
+    if (candidates) matches = candidates.find(tokens);
+  } catch (err) { discardCandidates(err); }
   let files = [];
-  try { files = fs.readdirSync(dirPath()).filter((f) => /^[a-f0-9]{24}\.json$/.test(f)); } catch (_) {}
+  if (matches) files = [...matches.keys()];
+  else try { files = fs.readdirSync(dirPath()).filter((f) => INDEX_FILE.test(f)); } catch (_) {}
   for (const f of files) {
     const full = path.join(dirPath(), f);
     const entry = readEntryFile(full);
     if (!entry || entry.error || !Array.isArray(entry.pages)) continue;
+    const pages = matches?.get(f);
     for (const pg of entry.pages) {
+      if (pages && !pages.has(Number(pg.page) || 0)) continue;
       const orig = String(pg.text || '');
       if (!orig) continue;
       // fold 一次：小写 + 变音/引号折叠 + 空白归一，词与短语都在这上面匹配
@@ -275,6 +335,10 @@ function search(queryStr) {
 }
 
 function stats() {
+  if (candidates) {
+    try { return { dir: dirPath(), ...candidates.stats(), running }; }
+    catch (err) { discardCandidates(err); }
+  }
   let files = [];
   try { files = fs.readdirSync(dirPath()).filter((f) => /^[a-f0-9]{24}\.json$/.test(f)); } catch (_) {}
   let indexed = 0, pages = 0, chars = 0, failed = 0, bytes = 0;
@@ -300,6 +364,7 @@ function removeForPath(pdfPath) {
     const f = fileFor(pdfPath);
     if (fs.existsSync(f)) fs.unlinkSync(f);
     entryCache.delete(f);
+    candidates?.invalidate();
     return true;
   } catch (_) { return false; }
 }
@@ -314,12 +379,27 @@ function clear() {
     }
   } catch (_) {}
   entryCache.clear();
+  discardCandidates();
+  for (const suffix of ['', '-wal', '-shm']) {
+    try { fs.unlinkSync(path.join(dirPath(), 'candidates.sqlite' + suffix)); } catch (_) {}
+  }
   return n;
 }
 
+function moveIndex(oldPath, newPath) {
+  const from = fileFor(oldPath);
+  const to = fileFor(newPath);
+  if (from === to) return { ok: true, moved: false };
+  const entry = readEntryFile(from);
+  if (!entry) return { ok: true, moved: false };
+  writeIndex(newPath, { ...entry, path: newPath });
+  removeForPath(oldPath);
+  return { ok: true, moved: true };
+}
+
 module.exports = {
-  init, dirPath, fileFor, indexFile, indexOne, indexAll, search, stats,
-  removeForPath, clear, isFresh, readIndex, textOfEntry: (p) => {
+  init, close: discardCandidates, dirPath, fileFor, indexFile, indexOne, indexAll, search, stats,
+  removeForPath, moveIndex, readOcr, saveOcr, clear, isFresh, readIndex, textOfEntry: (p) => {
     const e = readIndex(p);
     return e && Array.isArray(e.pages) ? e.pages.map((x) => String((x && x.text) || '')).join('\n') : '';
   },

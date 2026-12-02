@@ -1,7 +1,7 @@
 'use strict';
 /*
  * 检索闭环探针：库全文结果 → 点进去 → 页面高亮关键词 + 跳到首个命中。
- * 被 test-search-highlight.js 调用。
+ * 由 test-retrieval.js 的 highlight 用例调用。
  */
 module.exports = `(async () => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

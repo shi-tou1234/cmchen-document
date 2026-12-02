@@ -93,6 +93,7 @@ contextBridge.exposeInMainWorld('pdfBridge', {
     return () => ipcRenderer.removeListener('refi-progress', h);
   },
   bookmarksLoad: (path, opts) => ipcRenderer.invoke('bookmarks-load', annoPayload({ path }, opts)),
+  saveManualReference: (info) => ipcRenderer.invoke('manual-reference-save', info),
   bookmarksSave: (path, bookmarks, opts) => ipcRenderer.invoke('bookmarks-save',
     annoPayload({ path, bookmarks }, opts)),
   readingStatsLoad: () => ipcRenderer.invoke('reading-stats-load'),
@@ -121,6 +122,8 @@ contextBridge.exposeInMainWorld('pdfBridge', {
   copyImage: (dataUrl) => ipcRenderer.invoke('copy-image', dataUrl),
   supportsPdfOcr: process.platform === 'win32',
   recognizePdfPage: (png) => ipcRenderer.invoke('recognize-pdf-page', png),
+  readPdfOcr: (info) => ipcRenderer.invoke('pdf-ocr-read', info),
+  savePdfOcr: (info) => ipcRenderer.invoke('pdf-ocr-save', info),
   // v9：打开网页链接（笔记 Markdown 预览里的链接）
   openExternal: (url) => ipcRenderer.invoke('open-external', { url }),
   openOriginalOffice: (filePath) => ipcRenderer.invoke('open-original-office', filePath),

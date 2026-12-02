@@ -34,7 +34,8 @@
 - `Ctrl+滚轮` 缩放，`Z` 进入放大模式（滚轮缩放、空格 + 左键拖动平移，`Z` / `Esc` 退出），`Ctrl+0` 回到适应宽度。
 - `Alt+←` / `Alt+→` 回到之前的阅读位置；鼠标侧键也能用。
 - 读到还没入库的文档，点顶栏「导入文献库」即可建条目。
-- 点 PDF 里的 `[12]` 或 `[Smith, 2020]` 可跳到参考文献（智能跳转）；右栏可打开另一篇做对照。
+- 点 PDF 里的 `[12]` 或 `[Smith, 2020]` 可跳到参考文献。分屏右栏可以打开同一份或另一份 PDF。翻到参考位置后点「⌖」，回到这张正文页时，打开的分屏会恢复固定位置。
+- 扫描页右键选择「识别此页文字」。识别用 Windows 的离线 OCR，识别成功后可选字、复制和全文检索。重新打开文档时恢复已有识别结果。
 - 朗读按句高亮并自动翻页；`H` / `U` 可直接高亮 / 下划线当前句。
 - 旋转、重排、阅读标尺、专注模式等低频功能在 `Ctrl+K` 命令面板和页面右键菜单里。
 
@@ -68,7 +69,7 @@
 | 全文索引 / 备份 | 数据目录里的 `fulltext\`、`backups\` |
 | 阅读回顾进度 | `%APPDATA%\trove\recall.json` |
 
-在「数据与备份」点「备份文献库…」会导出一个 JSON，包含文献库、标注、回顾、设置和托管资源；**不包含原始 PDF 和全文索引**。要完整归档，把原始文档和数据目录也一起留好。
+在「数据与备份」点「备份文献库…」会导出一个 JSON，包含文献库、标注、回顾、设置和托管资源；**不包含外部引用的原始文档和全文索引**。全文索引目录还保存手动识别的 OCR 结果。完整归档时一起保留原始文档和数据目录。
 
 ## 快捷键
 
@@ -85,16 +86,16 @@
 
 ## 从源码运行
 
-需要 Windows + Node.js 18+：
+需要 Windows 和 Node.js 24 或更新版本。
 
 ```powershell
 npm ci --no-audit --no-fund
-npm run copy-pdfjs
+npm run setup
 Remove-Item Env:\ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 npm start
 ```
 
-首次克隆必须执行 `npm run copy-pdfjs`；PDF.js 资源不随 Git 提交。安装与打包排错见 [开发文档](docs/development.md)，架构约定见 [架构文档](docs/architecture.md)。
+首次检出后运行 `npm run setup` 下载 Electron 并生成 PDF.js 离线资源。应用运行时从本地读取这些资源。安装与打包排错见 [开发文档](docs/development.md)，架构约定见 [架构文档](docs/architecture.md)。
 
 ## 许可
 

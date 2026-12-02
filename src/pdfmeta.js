@@ -18,7 +18,7 @@ let pdfjs = null;
 function lib() {
   if (!pdfjs) {
     // 与主进程全文索引同一套构建（main 进程里没有 DOM，pdf.js 走 fake worker）
-    pdfjs = require('pdfjs-dist/build/pdf.js');
+    pdfjs = require('pdfjs-dist/legacy/build/pdf.mjs');
   }
   return pdfjs;
 }
@@ -42,12 +42,13 @@ async function openDoc(filePath) {
     data,
     ...pdfFontResources,
     useWorkerFetch: false,
-    isEvalSupported: false,
     disableFontFace: true,
     useSystemFonts: false,
     verbosity: 0,
   });
-  return withTimeout(task.promise, 8000);
+  const doc = await withTimeout(task.promise, 8000);
+  if (!doc) await task.destroy().catch(() => {});
+  return doc;
 }
 
 // 读一份 PDF 的元数据；任何异常都吞掉，返回 {}
@@ -69,7 +70,7 @@ async function readMeta(filePath) {
   } catch (_) {
     return {};
   } finally {
-    try { if (doc) await doc.destroy(); } catch (_) {}
+    try { if (doc) await doc.loadingTask.destroy(); } catch (_) {}
   }
 }
 
@@ -107,7 +108,7 @@ async function readFirstPageText(filePath, maxPages, maxChars) {
   } catch (_) {
     return '';
   } finally {
-    try { if (doc) await doc.destroy(); } catch (_) {}
+    try { if (doc) await doc.loadingTask.destroy(); } catch (_) {}
   }
 }
 

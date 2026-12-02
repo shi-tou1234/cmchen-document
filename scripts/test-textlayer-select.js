@@ -150,7 +150,11 @@ async function probe(win) {
       JSON.stringify({ len: two.len, rows: rowsIn, head: two.text.slice(0, 60) }));
 
     // 2c. 第 6 行盒子下缘按下：锚点必须还是第 6 行
-    const edge = await drag({ x: r6.left + 2, y: r6.bottom - 1.5 }, { x: r6.left + r6.w * 0.6, y: r6.bottom - 1.5 });
+    // 前一次跨行拖选可能让 Chromium 滚动，重新取当前窗口中的行坐标。
+    const liveRow = await js("[...document.querySelectorAll('#page-1 .textlayer span')].find(node => node.textContent === " +
+      JSON.stringify(r6.text) + ")?.getBoundingClientRect().toJSON()");
+    const edge = await drag({ x: liveRow.left + 2, y: liveRow.bottom - 1.5 },
+      { x: liveRow.left + liveRow.width * 0.6, y: liveRow.bottom - 1.5 });
     const sel = edge.text.trim();
     // 从行首拖起，选中文本的第一行必须是第 6 行（旧实现会落到第 7 行）
     const want = (r6.text.match(/Row \d+/) || [''])[0];

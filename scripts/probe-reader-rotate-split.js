@@ -179,6 +179,20 @@ module.exports = `(async () => {
     const ratio = cv.width / cv.height;
     push('参考视图跟随视图旋转（90/270 时横向）', ratio > 1.15, ratio.toFixed(2));
 
+    const pinnedPage = Math.min(3, App.state.numPages);
+    App.refSetPage(pinnedPage);
+    $('#ref-pin').click();
+    const pinned = await waitFor(() => $('#ref-pin').getAttribute('aria-pressed') === 'true', 4000);
+    App.scrollToPage(Math.min(curPage + 1, App.state.numPages), true);
+    await sleep(300);
+    App.refSetPage(1);
+    App.scrollToPage(curPage, true);
+    const restoredPin = await waitFor(() => App.state.currentPage === curPage && App.splitState().page === pinnedPage, 4000);
+    const storedPin = (await pdfBridge.bookmarksLoad(App.state.filePath)).manualRefs?.[curPage];
+    push('固定参考位置保存到文档，返回正文页后自动恢复', pinned && restoredPin && storedPin?.page === pinnedPage);
+    $('#ref-pin').click();
+    await waitFor(() => $('#ref-pin').getAttribute('aria-pressed') === 'false', 4000);
+
     // 7. 跟随模式：参考页 = 正文下一页
     $('#ref-follow').checked = true;
     $('#ref-follow').dispatchEvent(new Event('change'));

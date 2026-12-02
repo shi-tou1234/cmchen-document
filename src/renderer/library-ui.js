@@ -4038,7 +4038,7 @@ window.LibraryUI = (function () {
   async function clearIndex() {
     if (!L() || !L().ftClear) return;
     const r = await L().ftClear();
-    setSettingsStatus('已清空 ' + ((r && r.removed) || 0) + ' 个索引文件；原 PDF 未受影响');
+    setSettingsStatus('已清空 ' + ((r && r.removed) || 0) + ' 个索引文件及其 OCR 结果');
     await refreshFtStatus();
     state.ft = { query: state.query, results: [], stats: null, loading: false, error: '' };
     renderFt();
@@ -6595,8 +6595,9 @@ window.LibraryUI = (function () {
     const libBridge = window.pdfBridge && window.pdfBridge.lib;
     if (libBridge && libBridge.onFtIndexChanged) {
       unsubFtChanged = libBridge.onFtIndexChanged((info) => {
-        ftIndexPending = (info && typeof info.pending === 'number') ? info.pending : 0;
+        if (typeof info?.pending === 'number') ftIndexPending = info.pending;
         if (!isOpen()) return;
+        if (info?.ocr && state.ft?.query === state.query.trim() && state.query.trim()) scheduleFulltext();
         clearTimeout(ftIndexTimer);
         ftIndexTimer = setTimeout(() => {
           if (!isOpen()) return;

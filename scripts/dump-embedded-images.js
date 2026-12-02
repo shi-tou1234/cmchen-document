@@ -67,7 +67,7 @@ function grayToRgb(w, h, bytes) {
 
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
-  const pdfjs = require('pdfjs-dist/legacy/build/pdf.js');
+  const pdfjs = require('pdfjs-dist/legacy/build/pdf.mjs');
   const doc = await pdfjs.getDocument({ data: new Uint8Array(fs.readFileSync(PDF)), disableFontFace: true, isEvalSupported: false }).promise;
   console.log('pages=' + doc.numPages);
 

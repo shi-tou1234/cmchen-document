@@ -10,7 +10,7 @@ module.exports = `(async () => {
   const canvas = document.querySelector('#page-1 canvas');
   push('页面 canvas 有像素尺寸', !!canvas && canvas.width > 100 && canvas.height > 100, canvas && (canvas.width + 'x' + canvas.height));
 
-  // 主进程全文索引：验证 asar 里的 pdfjs-dist/build/pdf.js 能加载
+  // 主进程全文索引：验证 asar 里的 pdfjs-dist/legacy/build/pdf.mjs 能加载
   const idx = await pdfBridge.lib.indexAll(true);
   push('打包后主进程能建全文索引', idx && idx.ok && idx.failed === 0 && idx.done >= 1, JSON.stringify(idx && { done: idx.done, failed: idx.failed, errors: idx.errors }));
   const st = await pdfBridge.lib.ftStatus();
