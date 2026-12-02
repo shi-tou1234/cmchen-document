@@ -4,7 +4,7 @@
 
 ![文献库](docs/images/screenshot-library.png)
 
-**当前版本 1.8.0**（2026-12-02）。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+**当前版本 2.0.0**（2026-12-02）。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 快速开始
 
