@@ -20,6 +20,7 @@ const fingerprint = require('./fingerprint.js');
 const identify = require('./identify.js');
 const docconvert = require('./docconvert.js');
 const documentLoader = require('./document-loader');
+const { recognizePng } = require('./windows-ocr');
 const Cite = require('./cite.js');
 const Csl = require('./csl.js');
 const Creators = require('./creators.js');
@@ -4126,6 +4127,8 @@ ipcMain.handle('copy-text', (_e, info) => {
   try { clipboard.writeText(text); return { ok: true, text }; }
   catch (err) { return { ok: false, error: String(err && err.message ? err.message : err) }; }
 });
+
+ipcMain.handle('recognize-pdf-page', (_e, png) => recognizePng(png));
 
 ipcMain.handle('copy-image', (_e, dataUrl) => {
   if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;base64,')) return { ok: false };

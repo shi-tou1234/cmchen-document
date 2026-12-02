@@ -54,6 +54,7 @@ const App = window.App = {
     rendered: new Map(), // pageNum -> bool
     visible: new Set(),  // 当前视口内的页
     textCache: new Map(), // pageNum -> TextItem[]
+    ocrPages: null,
     styleCache: new Map(), // pageNum -> textContent.styles（取 ascent / fontFamily 用）
     search: { query: '', results: [], rects: new Map(), hits: [], hitIndex: -1 }, // rects: pageNum -> [{x,y,w,h}]
     sj: { byPage: new Map(), builtTo: 0 },  // 智能跳转：按页存的跨页行缓存 page → [{page,text,x,y,w,h,idx}]
@@ -606,6 +607,7 @@ window.addEventListener('pagehide', saveReadingPositionNow);
 // 旧的那次 await 晚回来时会把新文档 destroy 掉再把自己设成当前文档。
 let loadSeq = 0;
 let displayedTabId = null;
+const pdfOcrBySource = new WeakMap();  // 随标签原始字节释放，不写入 PDF 或会话文件
 // 搜索代际号：清空/换词后，旧的异步搜索必须立刻作废，
 // 否则它会在 await 之后把结果写回已经清空的状态（幽灵高亮 + 旧结果）。
 let searchSeq = 0;
@@ -657,6 +659,9 @@ async function loadPdf(data, fileName, smoke, meta) {
     s.richPages = null;
     s.pdfDoc = pdfDoc;
     s.sourceBytes = bytes;
+    const source = tabById(tabId)?.data || bytes;
+    s.ocrPages = pdfOcrBySource.get(source) || new Map();
+    pdfOcrBySource.set(source, s.ocrPages);
     s.numPages = pdfDoc.numPages;
     s.currentPage = 1;
     s.rotation = normRot(m.rotation || 0);   // v34：标签 / 会话里记的视图旋转
@@ -799,6 +804,7 @@ function loadRichDoc(payload) {
     s.mode = 'rich';
     s.pdfDoc = null;
     s.sourceBytes = null;
+    s.ocrPages = null;
     s.rotation = 0;   // 旋转只对 PDF 生效；富文档保持正向
     s.richPages = pages;
     s.numPages = Math.max(1, pages.length);
@@ -1042,7 +1048,7 @@ function closeDocument() {
   if (window.Anno && Anno.reset) Anno.reset();   // 撤销栈不能跨文档
   if (App.speakStop) App.speakStop();            // v9：关文档别再念上一篇
   searchSeq++;
-  s.pdfDoc = null; s.sourceBytes = null; s.numPages = 0; s.currentPage = 1;
+  s.pdfDoc = null; s.sourceBytes = null; s.ocrPages = null; s.numPages = 0; s.currentPage = 1;
   s.mode = 'pdf'; s.richPages = null; s.itemKey = ''; s.item = null; s.citation = '';
   s.fileName = ''; s.filePath = ''; s.startPage = 1;
   s.rotation = 0; s.refPage = 1;
@@ -1244,6 +1250,8 @@ async function pdfPageAt(n) {
 
 async function getTextContent(n) {
   const s = App.state;
+  const ocr = s.ocrPages?.get(n);
+  if (ocr) return ocr;
   if (s.textCache.has(n)) return s.textCache.get(n);
   const doc = s.pdfDoc;
   // 已渲染的页走快路径（一个 tick 都不多等），没渲染的页才去 pdfDoc 现取
@@ -1253,7 +1261,7 @@ async function getTextContent(n) {
   if (!pg || s.pdfDoc !== doc) return [];
   const tc = await pg.getTextContent();
   if (s.pdfDoc !== doc) return [];
-  const items = (tc && tc.items) || [];
+  const items = s.ocrPages?.get(n) || (tc && tc.items) || [];
   s.textCache.set(n, items);
   // styles 里带 ascent（字体上升高度，比例）与 fontFamily：文本层要按它摆盒子，不然盒子会和字错位
   if (s.styleCache) s.styleCache.set(n, (tc && tc.styles) || {});
@@ -1281,6 +1289,7 @@ function buildTextLayer(n) {
       const items = await getTextContent(n);
       if (App.pageEl(n) !== el) return;
       const styles = (App.state.styleCache && App.state.styleCache.get(n)) || {};
+      host.classList.toggle('has-text-spacers', !!App.state.ocrPages?.has(n));
       const frag = document.createDocumentFragment();
       const made = [];   // 插进 DOM 之后才量得出自然宽度，先攒着
       for (let i = 0; i < items.length; i++) {
@@ -1429,8 +1438,10 @@ function findPdfPageMatches(items, query, viewport) {
       const start = Math.max(at, from) - from;
       const stop = Math.min(end, to) - from;
       const offset = item.dir === 'rtl' ? to - from - stop : start;
-      rects.push({ x: tx[4] + width * offset / (to - from), y: tx[5] - height,
-        w: Math.max(1, width * (stop - start) / (to - from)), h: height * 1.25 });
+      const sliceWidth = Math.max(1, width * (stop - start) / (to - from));
+      const sliceOffset = width * offset / (to - from);
+      rects.push(item.ocr ? PdfOcr.hitRect(tx, sliceOffset, sliceWidth, height)
+        : { x: tx[4] + sliceOffset, y: tx[5] - height, w: sliceWidth, h: height * 1.25 });
     }
     if (rects.length) {
       const begin = Math.max(0, at - 30), finish = Math.min(text.length, end + 30);
@@ -3450,6 +3461,54 @@ async function exportCurrentPagePng(page = App.state.currentPage) {
   else setStatus('导出失败：' + ((res && res.error) || '未知错误'));
 }
 
+let ocrInProgress = false;
+async function recognizePdfPage(n) {
+  const s = App.state;
+  const doc = s.pdfDoc;
+  if (!doc || !window.pdfBridge.supportsPdfOcr) return [];
+  if (ocrInProgress) { toast('正在识别另一页，请稍候'); return []; }
+  const seq = loadSeq;
+  const isCurrent = () => s.pdfDoc === doc && loadSeq === seq;
+  const rotation = s.rotation;
+  ocrInProgress = true;
+  try {
+    const original = await getTextContent(n);
+    if (!isCurrent()) return [];
+    if (original.some((item) => item?.str?.trim())) return original;
+    const page = await pdfPageAt(n);
+    if (!page || !isCurrent()) return [];
+    toast('正在离线识别第 ' + n + ' 页…');
+    const { png, viewport } = await PdfOcr.render(page, normRot(page.rotate + rotation));
+    if (!isCurrent()) return [];
+    const result = await window.pdfBridge.recognizePdfPage(png);
+    if (!isCurrent()) return [];
+    if (!result?.ok) {
+      if (result?.reason === 'no-language') toast('Windows 尚未安装 OCR 语言组件');
+      else if (result?.reason === 'timeout') toast('识别超时，请重试');
+      else toast('暂时无法使用 Windows 离线识别');
+      return [];
+    }
+    const items = PdfOcr.textItems(result.lines, viewport);
+    if (!items.length) { toast('未识别到文字，可将页面旋转到正向后重试'); return []; }
+    s.ocrPages.set(n, items);
+    s.textCache.set(n, items);
+    const el = App.pageEl(n);
+    if (el) {
+      await el._textPromise;
+      if (!isCurrent()) return [];
+      el._textPromise = null;
+      await buildTextLayer(n);
+    }
+    if (isCurrent()) toast('第 ' + n + ' 页已识别，可拖选文字或重新搜索');
+    return items;
+  } catch (_) {
+    if (isCurrent()) toast('第 ' + n + ' 页识别失败');
+    return [];
+  } finally {
+    ocrInProgress = false;
+  }
+}
+
 // 复制当前页文字
 async function copyPageText(n = App.state.currentPage) {
   if (App.state.mode === 'rich') {
@@ -3467,8 +3526,13 @@ async function copyPageText(n = App.state.currentPage) {
     return;
   }
   if (App.state.pdfDoc !== doc) return;
+  if (!items.some((item) => item?.str?.trim())) {
+    if (!window.pdfBridge.supportsPdfOcr) { toast('这一页没有可复制的文字层'); return; }
+    items = await recognizePdfPage(n);
+    if (App.state.pdfDoc !== doc) return;
+  }
   const text = items.map((it) => (it?.str || '') + (it?.hasEOL ? '\n' : '')).join('').trim();
-  if (!text) { toast('这一页没有可复制的文字层。扫描页需先做 OCR。'); return; }
+  if (!text) return;
   try {
     const r = await window.pdfBridge.copyText(text);
     if (r && r.ok) toast('已复制第 ' + n + ' 页文字');
@@ -6427,6 +6491,9 @@ function bind() {
     openCtxMenu(e.clientX, e.clientY, [
       ...(selected ? [{ label: '复制选中文字', run: () => copyPlainText(selected) }] : []),
       { label: '复制第 ' + n + ' 页文字', run: () => copyPageText(n) },
+      ...(window.pdfBridge.supportsPdfOcr && !(App.state.ocrPages?.has(n) ||
+        App.state.textCache.get(n)?.some((item) => item?.str?.trim()))
+        ? [{ label: '识别此页文字', run: () => recognizePdfPage(n) }] : []),
       { label: '导出第 ' + n + ' 页为图片', run: () => exportCurrentPagePng(n) },
       '-',
       { label: '放大看这一块', run: () => openRegionLightbox(pageEl, e.clientX, e.clientY) },
@@ -7059,7 +7126,7 @@ async function openReflow() {
     const doc = Reflow.reflowDoc(collected, {});
     if (!doc.length) {
       empty.hidden = false;
-      empty.textContent = '这些页面里没有可提取的文字（可能是扫描件）。扫描件要靠 OCR，本工具不做。';
+      empty.textContent = '这些页面里没有可提取的文字（可能是扫描件）。Windows 上可右键页面，先识别此页文字。';
     } else {
       pagesBox.innerHTML = doc.map((pg) => (
         '<section class="rf-page" data-page="' + pg.page + '" title="双击回到 PDF 第 ' + pg.page + ' 页">' +
