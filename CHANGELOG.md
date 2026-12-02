@@ -49,6 +49,8 @@ PDF 图片、选区与长文档加载的几处错位一并修掉。
 - 表格页拖选：PDF.js 会把列间距返回成一个很宽的空格，Chromium 原生拖选容易跳到错误行；现在先把鼠标位置投到实际文本行的中线，再让浏览器求字符偏移。
 - 旋转页面的拖选按文字实际角度反算坐标，90 / 180 / 270 度不再整体偏一格；文字层同时带上 `dir`，双向文本的盒子不再左右颠倒。
 - 跨文本项检索：一句话被拆到多个 PDF 文本项时先拼接再匹配，命中区间仍指回各自排版位置，高亮不错位；从检索结果进入会定位到点击的那一页。
+- 引用跳转 / 朗读 / 搜索三类高亮层统一 `pointer-events: none`：高亮压在文字上时鼠标照样能起拖选中（之前点中引用跳转的黄底会选不动）。
+- 表格里从字形边缘起拖：容差从固定 4px 改成随字号缩放（`0.6 ×` 行高，限制在 4–12px），大字号表格不必精确点在笔画上。
 - 旧编码 PDF（`GBK-EUC-H` 之类）离线加载：新增 `src/pdf-font-resources.js` 指向打包内的 cmaps 与 standard_fonts，字符映射不再依赖网络；渲染、全文抽取与元数据读取共用同一路径。
 
 ### 六、性能与稳定性
@@ -61,7 +63,7 @@ PDF 图片、选区与长文档加载的几处错位一并修掉。
 
 - 设置「高级」不再放「开发者工具」按钮（`Ctrl+Shift+I` 仍可用），指南与 README 同步。
 
-回归：`test-docconvert` 全通过（PPTX 页序与全文页码、EPUB 编码章节 / 封面 / 搜索页码、DOCX 对齐与手动分页、ODT 正文与幻灯片插图、HTML 格式 .doc 重开）；`test-pdf-ocr` 覆盖识别、几何、拖选、复制、页内搜索、页复制、标签恢复、旋转与混合页；`test-imageview` 25、`test-textlayer-select` 15、`test-search-highlight` 16、`test-pdf-cmap` 2、`test-richdoc` 46、`test-session-restore` 10；`test-packaged` 17（在 `build/Trove-1.8.0-portable.exe` 上跑，解包目录、便携版与安装包的版本元数据均为 1.8.0）。
+回归：`test-docconvert` 全通过（PPTX 页序与全文页码、EPUB 编码章节 / 封面 / 搜索页码、DOCX 对齐与手动分页、ODT 正文与幻灯片插图、HTML 格式 .doc 重开）；`test-pdf-ocr` 覆盖识别、几何、拖选、复制、页内搜索、页复制、标签恢复、旋转与混合页；`test-imageview` 25、`test-textlayer-select` 18（含引用高亮层透传、字形边缘起拖两项新断言）、`test-search-highlight` 16、`test-pdf-cmap` 2、`test-richdoc` 46、`test-session-restore` 10；`test-packaged` 17（在 `build/Trove-1.8.0-portable.exe` 上跑，解包目录、便携版与安装包的版本元数据均为 1.8.0）。
 
 ## 1.7.2 · 2026-11-30（检索、备份与阅读位置的可靠性修复）
 
