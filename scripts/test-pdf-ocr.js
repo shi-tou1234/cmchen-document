@@ -47,6 +47,11 @@ async function openFixture(dir) {
   const page = scan.addPage([460, 210]);
   page.drawImage(image, { x: 0, y: 0, width: 460, height: 210 });
   scan.addPage([210, 460]).drawImage(image, { x: 210, y: 0, width: 460, height: 210, rotate: degrees(90) });
+  const mixed = scan.addPage([460, 270]);
+  const mixedFont = await scan.embedFont(StandardFonts.Helvetica);
+  mixed.drawImage(image, { x: 0, y: 30, width: 460, height: 210 });
+  mixed.drawText('Native heading', { font: mixedFont, size: 17, x: 34, y: 248 });
+  mixed.drawText('Native footer 739', { font: mixedFont, size: 17, x: 34, y: 12 });
   const scanFile = path.join(dir, 'scan.pdf');
   fs.writeFileSync(scanFile, await scan.save());
   const native = await PDFDocument.create();
@@ -87,23 +92,26 @@ async function runElectron(fixture) {
     "{bubbles:true,cancelable:true,clientX:220,clientY:240}))");
   const menuClick = (label) => js("[...document.querySelectorAll('.ctx-menu button')].find(b=>b.textContent.trim()===" +
     quoted(label) + ").click()");
+  const dragModel = async (page) => {
+    const point = await js("(() => { const box = [...document.querySelectorAll('#page-" + page + " .textlayer span')]" +
+      ".find(node=>node.textContent==='0805W8F1001T5E').getBoundingClientRect();" +
+      "return { x1:Math.round(box.left+2), x2:Math.round(box.right-2), y:Math.round(box.bottom-2) }; })()");
+    assert.ok(point.x2 > point.x1);
+    wc.sendInputEvent({ type: 'mouseDown', x: point.x1, y: point.y, button: 'left', clickCount: 1 });
+    for (let i = 1; i <= 9; i++) {
+      await wait(15);
+      wc.sendInputEvent({ type: 'mouseMove', x: Math.round(point.x1 + (point.x2 - point.x1) * i / 9), y: point.y });
+    }
+    wc.sendInputEvent({ type: 'mouseUp', x: point.x2, y: point.y, button: 'left', clickCount: 1 });
+    await until("getSelection().toString()==='0805W8F1001T5E'", 'drag-select the OCR model on page ' + page);
+  };
   await open(fixture.scanFile);
   await until("App.state.rendered.get(1) && App.state.textCache.has(1)", 'initial scan page');
   assert.equal(await js("document.querySelectorAll('#page-1 .textlayer span').length"), 0);
   await pageMenu();
   await menuClick('识别此页文字');
   await until("document.querySelector('#page-1 .textlayer').textContent.includes('0805W8F1001T5E')", 'OCR text layer', 27000);
-  const input = await js("(() => { const model = [...document.querySelectorAll('#page-1 .textlayer span')]" +
-    ".find(node=>node.textContent==='0805W8F1001T5E').getBoundingClientRect();" +
-    "return { x1:Math.round(model.left+2), x2:Math.round(model.right-2), y:Math.round(model.bottom-2) }; })()");
-  assert.ok(input.x2 > input.x1);
-  wc.sendInputEvent({ type: 'mouseDown', x: input.x1, y: input.y, button: 'left', clickCount: 1 });
-  for (let i = 1; i <= 9; i++) {
-    await wait(15);
-    wc.sendInputEvent({ type: 'mouseMove', x: Math.round(input.x1 + (input.x2 - input.x1) * i / 9), y: input.y });
-  }
-  wc.sendInputEvent({ type: 'mouseUp', x: input.x2, y: input.y, button: 'left', clickCount: 1 });
-  await until("getSelection().toString()==='0805W8F1001T5E'", 'drag-select the visible OCR model');
+  await dragModel(1);
   await js("document.addEventListener('copy',event=>{window.testCopy=getSelection().toString();event.preventDefault()},{once:true})");
   wc.focus();
   wc.sendInputEvent({ type: 'keyDown', keyCode: 'C', modifiers: ['control'] });
@@ -132,17 +140,32 @@ async function runElectron(fixture) {
   await pageMenu(2);
   await menuClick('识别此页文字');
   await until("document.querySelector('#page-2 .textlayer')?.textContent.includes('0805W8F1001T5E')", 'OCR a rotated scan', 27000);
-  const rotated = await js("(() => { const box = [...document.querySelectorAll('#page-2 .textlayer span')]" +
-    ".find(node=>node.textContent==='0805W8F1001T5E').getBoundingClientRect();" +
-    "return { x1:Math.round(box.left+2), x2:Math.round(box.right-2), y:Math.round(box.bottom-2) }; })()");
-  assert.ok(rotated.x2 > rotated.x1);
-  wc.sendInputEvent({ type: 'mouseDown', x: rotated.x1, y: rotated.y, button: 'left', clickCount: 1 });
-  await wait(25);
-  wc.sendInputEvent({ type: 'mouseMove', x: rotated.x2, y: rotated.y });
-  await wait(30);
-  wc.sendInputEvent({ type: 'mouseUp', x: rotated.x2, y: rotated.y, button: 'left', clickCount: 1 });
-  await until("getSelection().toString()==='0805W8F1001T5E'", 'drag-select rotated OCR model');
-  console.log('[pdf-ocr] PASS — Windows OCR, geometry, drag selection, Ctrl+C, search, page copy, tab restore and rotation');
+  await dragModel(2);
+  await js("App.rotateView(-90); App.scrollToPage(3, true)");
+  await until("App.state.currentPage === 3 && document.querySelector('#page-3 .textlayer')?.textContent.includes('Native heading')",
+    'native layer of the mixed PDF page');
+  const nativeFont = await js("App.state.textCache.get(3).find(item=>item.str==='Native heading').fontName");
+  await pageMenu(3);
+  const hasSupplement = await js("[...document.querySelectorAll('.ctx-menu button')].some(b=>b.textContent.trim()==='补识别页面图片文字')");
+  assert.ok(hasSupplement, 'mixed PDF offers supplemental OCR');
+  await menuClick('补识别页面图片文字');
+  await until("document.querySelector('#page-3 .textlayer')?.textContent.includes('0805W8F1001T5E')", 'mixed PDF OCR', 27000);
+  await dragModel(3);
+  const mixed = await js("App.state.textCache.get(3).filter(item=>item.str.trim()).map(({str,ocr,fontName})=>({str,ocr,fontName}))");
+  assert.equal(mixed[0].str, 'Native heading');
+  assert.equal(mixed[0].fontName, nativeFont);
+  assert.ok(!mixed[0].ocr);
+  assert.equal(mixed.at(-1).str, 'Native footer 739');
+  assert.equal(mixed.filter((item)=>item.ocr && /Native|footer|heading|739/.test(item.str)).length, 0);
+  await js("App.doSearch('Native heading')");
+  assert.equal(await js("App.state.search.results.filter(hit=>hit.page===3).length"), 1);
+  await js('getSelection().removeAllRanges()');
+  copied = '';
+  await pageMenu(3);
+  await menuClick('复制第 3 页文字');
+  for (let i = 0; i < 80 && !copied; i++) await wait(25);
+  assert.match(copied, /^Native heading\r?\n.*0805W8F1001T5E\nSCAN TEST 481\nNative footer 739$/);
+  console.log('[pdf-ocr] PASS — Windows OCR, geometry, drag selection, Ctrl+C, search, page copy, tab restore, rotation and mixed pages');
 }
 
 async function main() {

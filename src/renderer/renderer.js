@@ -1251,7 +1251,10 @@ async function pdfPageAt(n) {
 async function getTextContent(n) {
   const s = App.state;
   const ocr = s.ocrPages?.get(n);
-  if (ocr) return ocr;
+  if (ocr) {
+    s.styleCache.set(n, ocr.styles);
+    return ocr.items;
+  }
   if (s.textCache.has(n)) return s.textCache.get(n);
   const doc = s.pdfDoc;
   // 已渲染的页走快路径（一个 tick 都不多等），没渲染的页才去 pdfDoc 现取
@@ -1261,11 +1264,28 @@ async function getTextContent(n) {
   if (!pg || s.pdfDoc !== doc) return [];
   const tc = await pg.getTextContent();
   if (s.pdfDoc !== doc) return [];
-  const items = s.ocrPages?.get(n) || (tc && tc.items) || [];
+  const recognized = s.ocrPages?.get(n);
+  const items = recognized?.items || tc?.items || [];
   s.textCache.set(n, items);
   // styles 里带 ascent（字体上升高度，比例）与 fontFamily：文本层要按它摆盒子，不然盒子会和字错位
-  if (s.styleCache) s.styleCache.set(n, (tc && tc.styles) || {});
+  if (s.styleCache) s.styleCache.set(n, recognized?.styles || tc?.styles || {});
   return items;
+}
+
+function pdfTextBox(item, style, viewport) {
+  const tx = window.pdfjsLib.Util.transform(viewport.transform, item.transform);
+  const height = Math.hypot(tx[2], tx[3]);
+  if (!height || !Number.isFinite(height)) return null;
+  let ascent = 0.8;
+  if (style && Number.isFinite(style.ascent) && style.ascent > 0) {
+    const total = style.ascent + Math.abs(style.descent || 0);
+    if (style.descent && total > 0) ascent = style.ascent / total;
+    else if (style.ascent <= 1) ascent = style.ascent;
+  }
+  const angle = Math.atan2(tx[1], tx[0]) + (style?.vertical ? Math.PI / 2 : 0);
+  return { left: tx[4] + height * ascent * Math.sin(angle),
+    top: tx[5] - height * ascent * Math.cos(angle), height, angle,
+    width: Math.max(0, +(style?.vertical ? item.height : item.width) || 0) * viewport.scale };
 }
 
 // 铺设可选中文本：span 用单位坐标定位在 .textlayer 里（层本身被 scale 拉伸），
@@ -1299,31 +1319,20 @@ function buildTextLayer(n) {
           if (item.hasEOL) frag.appendChild(document.createElement('br'));
           continue;
         }
-        const tx = window.pdfjsLib.Util.transform(vp.transform, item.transform);
-        const fh = Math.hypot(tx[2], tx[3]);
-        if (!fh || !Number.isFinite(fh)) continue;
         const st = styles[item.fontName];
+        const box = pdfTextBox(item, st, vp);
+        if (!box) continue;
         const span = document.createElement('span');
         span.textContent = item.str;
         span.dataset.item = String(i);   // 朗读按 item 序号回查 span
         if (st && st.fontFamily) span.style.fontFamily = st.fontFamily;
         if (item.dir === 'rtl' || item.dir === 'ltr') span.dir = item.dir;
-        // 基线 → 盒子顶：有 ascent 就用字体的（pdf.js 给的是比例，0.72 这种；
-        // 个别版本给千分比 718，两种都认），拿不到按 0.8 估
-        let ascent = 0.8;
-        if (st && Number.isFinite(st.ascent) && st.ascent > 0) {
-          const height = st.ascent + Math.abs(st.descent || 0);
-          if (st.descent && height > 0) ascent = st.ascent / height;
-          else if (st.ascent <= 1) ascent = st.ascent;
-        }
-        const angle = Math.atan2(tx[1], tx[0]) + (st?.vertical ? Math.PI / 2 : 0);
-        const aboveBaseline = fh * ascent;
-        span.style.left = (tx[4] + aboveBaseline * Math.sin(angle)) + 'px';
-        span.style.top = (tx[5] - aboveBaseline * Math.cos(angle)) + 'px';
-        span.style.fontSize = fh + 'px';
-        span._pdfW = Math.max(0, +(st?.vertical ? item.height : item.width) || 0);
-        span._ang = angle;
-        if (!item.str.trim() && span._pdfW > fh * 1.5) {
+        span.style.left = box.left + 'px';
+        span.style.top = box.top + 'px';
+        span.style.fontSize = box.height + 'px';
+        span._pdfW = box.width;
+        span._ang = box.angle;
+        if (!item.str.trim() && box.width > box.height * 1.5) {
           span.classList.add('text-spacer');
           host.classList.add('has-text-spacers');
         }
@@ -3474,7 +3483,8 @@ async function recognizePdfPage(n) {
   try {
     const original = await getTextContent(n);
     if (!isCurrent()) return [];
-    if (original.some((item) => item?.str?.trim())) return original;
+    if (s.ocrPages.has(n)) return original;
+    const styles = s.styleCache.get(n) || {};
     const page = await pdfPageAt(n);
     if (!page || !isCurrent()) return [];
     toast('正在离线识别第 ' + n + ' 页…');
@@ -3488,9 +3498,13 @@ async function recognizePdfPage(n) {
       else toast('暂时无法使用 Windows 离线识别');
       return [];
     }
-    const items = PdfOcr.textItems(result.lines, viewport);
-    if (!items.length) { toast('未识别到文字，可将页面旋转到正向后重试'); return []; }
-    s.ocrPages.set(n, items);
+    const items = PdfOcr.mergeText(result.lines, viewport, original, (item) => pdfTextBox(item, styles[item.fontName], viewport));
+    if (!items) {
+      toast(original.some((item) => item?.str?.trim())
+        ? '未发现可补充的图片文字' : '未识别到文字，可将页面旋转到正向后重试');
+      return original;
+    }
+    s.ocrPages.set(n, { items, styles });
     s.textCache.set(n, items);
     const el = App.pageEl(n);
     if (el) {
@@ -6491,9 +6505,10 @@ function bind() {
     openCtxMenu(e.clientX, e.clientY, [
       ...(selected ? [{ label: '复制选中文字', run: () => copyPlainText(selected) }] : []),
       { label: '复制第 ' + n + ' 页文字', run: () => copyPageText(n) },
-      ...(window.pdfBridge.supportsPdfOcr && !(App.state.ocrPages?.has(n) ||
-        App.state.textCache.get(n)?.some((item) => item?.str?.trim()))
-        ? [{ label: '识别此页文字', run: () => recognizePdfPage(n) }] : []),
+      ...(window.pdfBridge.supportsPdfOcr && !App.state.ocrPages?.has(n) ? [{
+        label: App.state.textCache.get(n)?.some((item) => item?.str?.trim()) ? '补识别页面图片文字' : '识别此页文字',
+        run: () => recognizePdfPage(n),
+      }] : []),
       { label: '导出第 ' + n + ' 页为图片', run: () => exportCurrentPagePng(n) },
       '-',
       { label: '放大看这一块', run: () => openRegionLightbox(pageEl, e.clientX, e.clientY) },
