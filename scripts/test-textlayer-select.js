@@ -54,6 +54,7 @@ async function makeDensePdf(file) {
   table.drawText('TYPE', { x: 50, y: 700, size: 14, font });
   table.drawText('PART-5678', { x: 155, y: 700, size: 14, font });
   table.drawText('220 kOhm', { x: 355, y: 700, size: 14, font });
+  table.drawText('BOTTOM-481', { x: 155, y: 170, size: 14, font });
   fs.writeFileSync(file, await doc.save());
 }
 
@@ -231,6 +232,22 @@ async function probe(win) {
   } else {
     push('表格夹具包含列间距', false);
   }
+  await js('setNumericScale(2.6)');
+  const lower = await js(`(() => {
+    const page = App.pageEl(3);
+    const viewer = App.els.viewer;
+    const span = [...page.querySelectorAll('.textlayer span')].find((node) => node.textContent === 'BOTTOM-481');
+    const before = span.getBoundingClientRect();
+    viewer.scrollTo({ top: viewer.scrollTop + before.top - viewer.getBoundingClientRect().top - 150,
+      left: 0, behavior: 'instant' });
+    const { left, right, top, height } = span.getBoundingClientRect();
+    const y = top + height * 0.65;
+    const hit = document.elementFromPoint(Math.round(left + 2), Math.round(y));
+    return { start: { x: left + 2, y }, end: { x: right - 2, y }, hit: hit?.className || hit?.tagName };
+  })()`);
+  const lowerSelection = await drag(lower.start, lower.end, 3);
+  push('放大到 260% 后可拖选页面下半部文字', lowerSelection.text.trim() === 'BOTTOM-481',
+    JSON.stringify({ text: lowerSelection.text, target: lower.hit }));
   return { checks, geo: { scale: geo.scale, count: geo.count } };
 }
 

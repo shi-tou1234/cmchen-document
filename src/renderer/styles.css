@@ -960,10 +960,11 @@ body:has(.lb-root.is-open) #toast { z-index: 121; }
 body.tool-pen .textlayer, body.tool-highlight .textlayer, body.tool-line .textlayer,
 body.tool-rect .textlayer, body.tool-arrow .textlayer, body.tool-note .textlayer,
 body.tool-eraser .textlayer { pointer-events: none; }
-.page .hl-layer { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; }
+.page .hl-layer, .page .speech-layer, .page .sj-layer {
+  position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none;
+}
 .page .hl-layer .hl { position: absolute; background: rgba(255, 213, 0, .42); border-radius: 1px; box-shadow: 0 0 0 1px rgba(240, 180, 0, .5); }
 /* v35：朗读的当前句高亮。单独一层，避免和搜索命中互相清除 */
-.page .speech-layer { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; }
 .page .speech-layer .speech-hl {
   position: absolute; background: rgba(55, 138, 221, .20); border-radius: 2px;
   box-shadow: 0 0 0 1px rgba(55, 138, 221, .42);
