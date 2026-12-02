@@ -116,7 +116,7 @@ async function probe(win) {
 
   // ---------- 2. 真实鼠标 ----------
   const once = (p) => Promise.race([p, wait(400)]);
-  const mouse = (type, x, y) => once(new Promise((res) => wc.sendInputEvent({ type, x, y, button: 'left', clicks: 1 }, () => res())));
+  const mouse = (type, x, y) => once(new Promise((res) => wc.sendInputEvent({ type, x, y, button: 'left', clickCount: 1 }, () => res())));
   const drag = async (from, to, steps) => {
     await js('window.getSelection().removeAllRanges(); 1');
     await mouse('mouseDown', Math.round(from.x), Math.round(from.y));
@@ -240,14 +240,19 @@ async function probe(win) {
     const before = span.getBoundingClientRect();
     viewer.scrollTo({ top: viewer.scrollTop + before.top - viewer.getBoundingClientRect().top - 150,
       left: 0, behavior: 'instant' });
-    const { left, right, top, height } = span.getBoundingClientRect();
+    const { left, right, top, bottom, height } = span.getBoundingClientRect();
     const y = top + height * 0.65;
     const hit = document.elementFromPoint(Math.round(left + 2), Math.round(y));
-    return { start: { x: left + 2, y }, end: { x: right - 2, y }, hit: hit?.className || hit?.tagName };
+    return { start: { x: left + 2, y }, end: { x: right - 2, y },
+      near: { x: left - 8, y }, under: { x: left + 2, y: bottom + 2 }, hit: hit?.className || hit?.tagName };
   })()`);
   const lowerSelection = await drag(lower.start, lower.end, 3);
   push('放大到 260% 后可拖选页面下半部文字', lowerSelection.text.trim() === 'BOTTOM-481',
     JSON.stringify({ text: lowerSelection.text, target: lower.hit }));
+  const nearSelection = await drag(lower.near, lower.end, 3);
+  push('从表格型号左侧少量留白起拖', nearSelection.text.trim() === 'BOTTOM-481', nearSelection.text);
+  const underSelection = await drag(lower.under, { x: lower.end.x, y: lower.under.y }, 3);
+  push('从放大后字形下方两像素处起拖', underSelection.text.trim() === 'BOTTOM-481', underSelection.text);
   return { checks, geo: { scale: geo.scale, count: geo.count } };
 }
 

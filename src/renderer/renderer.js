@@ -1393,7 +1393,13 @@ function pdfTableCaret(page, clientX, clientY, allowGap) {
     const distance = Math.abs(inline - along) + 3 * Math.max(0, -down, down - height);
     if (!best || distance < best.distance) best = { span, inline, left, top, cos, sin, width, height, distance };
   }
-  if (!best || (!allowGap && best.distance * Math.hypot(matrix.a, matrix.b) > 4)) return null;
+  if (!best) return null;
+  if (!allowGap) {
+    const scale = Math.hypot(matrix.a, matrix.b);
+    // 字旁可起拖的范围随字号放大，仍限制在靠近字形的一小段。
+    const tolerance = Math.max(4, Math.min(12, best.height * scale * 0.6));
+    if (best.distance * scale > tolerance) return null;
+  }
   const { span, inline, left, top, cos, sin, width, height } = best;
   const node = span.firstChild;
   const rtl = span.dir === 'rtl';
