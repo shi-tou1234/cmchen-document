@@ -1170,23 +1170,29 @@ App.closeTab = closeTab;
 App.renderTabs = renderTabs;
 
 
-// seq：发起这次建页的加载代际号。逐页 getPage 是 await，期间可能已有更新的加载
-// 清空容器并重建；返回 false 表示这次建页作废，调用方不要再往下写界面状态。
+// 每批读取有限数量的页尺寸，减少长文档与 PDF worker 间的往返等待。
 async function buildPageBlocks(pdfDoc, seq) {
   const s = App.state;
   const host = App.els.pages;
-  host.innerHTML = '';
-  s.unitMaxW = 1; s.unitMaxH = 1;
+  host.replaceChildren();
   const dims = [];
-  for (let n = 1; n <= s.numPages; n++) {
-    if (seq != null && seq !== loadSeq) return false;
-    const page = await pdfDoc.getPage(n);
-    if (seq != null && seq !== loadSeq) return false;
-    const vp = page.getViewport({ scale: 1 });
-    dims.push({ page, w: vp.width, h: vp.height });
-    s.unitMaxW = Math.max(s.unitMaxW, vp.width);
-    s.unitMaxH = Math.max(s.unitMaxH, vp.height);
+  const batchSize = 16;
+  let maxW = 1, maxH = 1;
+  for (let n = 1; n <= pdfDoc.numPages; n += batchSize) {
+    if (seq !== loadSeq) return false;
+    const count = Math.min(batchSize, pdfDoc.numPages - n + 1);
+    const pages = await Promise.all(Array.from({ length: count }, (_, i) => pdfDoc.getPage(n + i)));
+    if (seq !== loadSeq) return false;
+    for (const page of pages) {
+      const { width: w, height: h } = page.getViewport({ scale: 1 });
+      dims.push({ page, w, h });
+      maxW = Math.max(maxW, w);
+      maxH = Math.max(maxH, h);
+    }
   }
+  s.unitMaxW = maxW;
+  s.unitMaxH = maxH;
+  const fragment = document.createDocumentFragment();
   for (let i = 0; i < dims.length; i++) {
     const n = i + 1, { page, w, h } = dims[i];
     const el = document.createElement('div');
@@ -1219,9 +1225,12 @@ async function buildPageBlocks(pdfDoc, seq) {
     rot.appendChild(speechLayer); rot.appendChild(sjLayer); rot.appendChild(anno);
     el.appendChild(rot);
     el._pdfPage = page; el._unit = { w, h }; el._task = null;
-    host.appendChild(el);
     Anno.attachPage(el, n, anno);
-    App.io.observe(el);  // 不加三元兜底：观察器缺失应当直接抛错暴露，而不是静默变成空白页
+    fragment.appendChild(el);
+  }
+  host.appendChild(fragment);
+  for (const el of host.children) {
+    App.io.observe(el);
     if (App.vo) App.vo.observe(el);
   }
   return true;
