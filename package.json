@@ -1,6 +1,6 @@
 {
   "name": "trove",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "本地优先的文档阅读器与文献库（PDF / Word / PPT / Excel / Markdown / EPUB）",
   "main": "src/main.js",
   "engines": { "node": ">=24" },
@@ -16,6 +16,7 @@
     "test-help": "node scripts/test-help.js",
     "test-overview": "node scripts/test-overview.js",
     "test-note-image": "node scripts/test-note-image.js",
+    "predist": "node scripts/stage-mtran.js",
     "dist": "electron-builder"
   },
   "dependencies": {
@@ -43,6 +44,19 @@
     "directories": {
       "output": "build"
     },
+    "asarUnpack": ["src/translate-layout.py"],
+    "extraResources": [
+      {
+        "from": "build/translation-payload/reviewed",
+        "to": "reviewed-translations",
+        "filter": ["*.pdf", "*.pdf.alignment.json"]
+      },
+      {
+        "from": "build/translation-payload/mtran",
+        "to": "mtran",
+        "filter": ["mtranserver.exe", "records.json", "LICENSE*", "NOTICE*", "models/en_zh-Hans/*"]
+      }
+    ],
     "files": [
       "src/**/*",
       "assets/**/*",

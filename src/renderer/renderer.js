@@ -59,6 +59,7 @@ const App = window.App = {
     refPage: 1,            // v34：参考视图页码
     refPath: '',           // 2026-10-29：对照视图挂的另一篇文献（空 = 用当前文档的另一页）
     refName: '',
+    refAlign: false,
     refDoc: null,          // 对照文档的 PDFDocumentProxy（与主文档相互独立）
     refDocPages: 0,
     annos: new Map(),    // pageNum -> shape[]
@@ -521,6 +522,7 @@ function updateCurrentPage(n) {
     markCurrentThumb();
     scheduleManualReference();
     scheduleRefFollow();   // v34：分屏跟随模式下参考页 = 正文下一页
+    scheduleTranslationScroll();
   }
 }
 
@@ -634,7 +636,7 @@ function sessionTabs() {
       itemKey: t.itemKey || '', page: Math.max(1, Math.floor(+t.page || 1)),
       rotation: normRot(t.rotation || 0),
       refPage: Math.max(1, Math.floor(+t.refPage || 1)),
-      refPath: t.refPath || '', refName: t.refName || '',
+      refPath: t.refPath || '', refName: t.refName || '', refAlign: !!t.refAlign,
     });
   }
   const cur = currentTab();
@@ -737,6 +739,7 @@ async function loadPdf(data, fileName, smoke, meta) {
     if (tabId && !tabById(tabId)) { try { await pdfDoc.loadingTask.destroy(); } catch (_) {} return; }
     s.refDoc = null;
     s.refDocPages = 0;
+    ref.live = null;
 
     // 重置
     displayedTabId = tabId;
@@ -753,6 +756,7 @@ async function loadPdf(data, fileName, smoke, meta) {
     s.refPage = Math.max(1, Math.floor(+m.refPage || +m.startPage || 1));
     s.refPath = m.refPath || '';
     s.refName = m.refName || '';
+    s.refAlign = !!m.refAlign;
     s.fileName = fileName || '';
     s.filePath = m.filePath || '';
     s.pdfSource = tabById(tabId)?.source || m.source || null;
@@ -802,6 +806,7 @@ async function loadPdf(data, fileName, smoke, meta) {
     // 新加载接管，这里必须立刻收手，别把旧文档的页块塞进新文档的容器里。
     const built = await buildPageBlocks(pdfDoc, my);
     if (!built || my !== loadSeq) return;
+    if (s.filePath) window.pdfBridge.warmReadingTranslation?.();
     syncSplitPane({ relayout: false });   // 先定分屏宽度，再算「适应宽度」，避免首屏缩放跳一下
     applyLayout();
     // 阅读方式（连续滚动 / 单页 / 对开）跟着设置走
@@ -885,7 +890,7 @@ function loadRichDoc(payload) {
     // 富文档没有分屏：对照文档一并释放，别让它挂在内存里
     refLoadSeq++;
     if (s.refDoc) { s.refDoc.loadingTask.destroy().catch(() => {}); }
-    s.refDoc = null; s.refDocPages = 0; s.refPath = ''; s.refName = '';
+    s.refDoc = null; s.refDocPages = 0; s.refPath = ''; s.refName = ''; s.refAlign = false;
     if (App.io) { try { App.io.disconnect(); } catch (_) {} }
     if (App.vo) { try { App.vo.disconnect(); } catch (_) {} }
 
@@ -996,6 +1001,7 @@ function syncActiveTab(extra) {
   if (App.state.split) t.refPage = Math.max(1, App.state.refPage || 1);
   t.refPath = App.state.refPath || '';
   t.refName = App.state.refName || '';
+  t.refAlign = !!App.state.refAlign;
   if (extra) Object.assign(t, extra);
 }
 
@@ -1017,6 +1023,7 @@ function makeTab(payload) {
       refPage: Math.max(1, Math.floor(+payload.startPage || 1)),
       refPath: payload.refPath || '',
       refName: payload.refName || '',
+      refAlign: !!payload.refAlign,
     };
   }
   const raw = payload.data;
@@ -1037,6 +1044,7 @@ function makeTab(payload) {
     refPage: Math.max(1, Math.floor(+payload.refPage || payload.startPage || 1)),
     refPath: payload.refPath || '',
     refName: payload.refName || '',
+    refAlign: !!payload.refAlign,
   };
 }
 
@@ -1094,7 +1102,7 @@ async function loadTab(tab) {
   loadPdf(tab.data, tab.fileName, false, {
     filePath: tab.filePath, itemKey: tab.itemKey, item: tab.item, citation: tab.citation,
     startPage: tab.page, rotation: tab.rotation, refPage: tab.refPage,
-    refPath: tab.refPath || '', refName: tab.refName || '',
+    refPath: tab.refPath || '', refName: tab.refName || '', refAlign: !!tab.refAlign,
   });
 }
 
@@ -1135,7 +1143,7 @@ function closeDocument() {
   if (s.pdfDoc) { s.pdfDoc.loadingTask.destroy().catch(() => {}); }
   refLoadSeq++;
   if (s.refDoc) { s.refDoc.loadingTask.destroy().catch(() => {}); }
-  s.refDoc = null; s.refDocPages = 0; s.refPath = ''; s.refName = '';
+  s.refDoc = null; s.refDocPages = 0; s.refPath = ''; s.refName = ''; s.refAlign = false;
   if (App.io) { try { App.io.disconnect(); } catch (_) {} }
   if (App.vo) { try { App.vo.disconnect(); } catch (_) {} }
   if (App.richVO) { try { App.richVO.disconnect(); } catch (_) {} }
@@ -4707,7 +4715,7 @@ function scheduleManualReference() {
   pin.setAttribute('aria-pressed', String(!!target));
   pin.title = target ? '取消固定本页对照' : '固定本页对照';
   pin.setAttribute('aria-label', pin.title);
-  if (!s.split || s.mode !== 'pdf' || !target) return;
+  if (!s.split || s.mode !== 'pdf' || !target || (s.refDoc && ref.translationDoc === s.refDoc)) return;
   const seq = loadSeq, sourcePage = s.currentPage;
   const isCurrent = () => seq === loadSeq && s.split && s.currentPage === sourcePage && s.manualRefs[sourcePage] === target;
   manualRefTimer = setTimeout(async () => {
@@ -4751,11 +4759,12 @@ async function toggleManualReference() {
 
 function updateRefHeader() {
   const s = App.state;
+  const live = !!ref.live && ref.live.doc === s.pdfDoc && !s.refDoc;
   const cross = !!s.refDoc;
   const nameEl = $('ref-name');
   if (nameEl) {
-    nameEl.hidden = !cross;
-    nameEl.textContent = cross ? (s.refName || '对照文献') : '';
+    nameEl.hidden = !cross && !live;
+    nameEl.textContent = live ? '中文译文' : cross ? (s.refName || '对照文献') : '';
     nameEl.title = cross ? (s.refPath || '') : '';
   }
   const follow = $('ref-follow');
@@ -4765,6 +4774,15 @@ function updateRefHeader() {
   }
   const pick = $('ref-pick');
   if (pick) pick.classList.toggle('active', cross);
+  const selection = $('ref-follow-selection');
+  const canAlign = cross && s.refDoc.numPages === s.numPages;
+  if (selection) {
+    $('ref-follow-selection-label').hidden = !canAlign;
+    selection.checked = canAlign && ref.alignedDoc === s.refDoc;
+  }
+  $('ref-save-translation').hidden = !live && !(cross && ref.translationDoc === s.refDoc && ref.translationAlignment);
+  $('ref-save-translation').disabled = exportingTranslations.has(s.filePath);
+  if (!live) updateReadingTranslationStatus();
 }
 
 /*
@@ -4781,7 +4799,7 @@ async function loadRefDoc(path, name, opts) {
   const my = ++refLoadSeq;
   const current = () => my === refLoadSeq && (!o.isCurrent || o.isCurrent());
   let payload = null;
-  try { payload = await window.pdfBridge.openDocPath({ path: p }); }
+  try { payload = await window.pdfBridge.openDocPath({ path: p, alignmentSource: s.filePath }); }
   catch (err) { payload = { ok: false, error: err && err.message }; }
   if (!current()) return false;
   if (!payload || !payload.ok) {
@@ -4812,17 +4830,35 @@ async function loadRefDoc(path, name, opts) {
   // 旧对照文档的销毁是异步的。await 期间用户可能点了「用当前文档的另一页」或换了别的对照，
   // 代际号会变；等销毁结束必须再校验一次，否则已取消的加载会把文档重新挂回去。
   const old = s.refDoc;
+  const previous = o.replacePreview && ref.previewPage ? {
+    scrollTop: $('ref-body').scrollTop, page: ref.page, follow: s.refAlign, selection: ref.selection,
+  } : null;
   if (old) { try { await old.loadingTask.destroy(); } catch (_) {} }
   if (!current()) { try { await doc.loadingTask.destroy(); } catch (_) {} return false; }
+  ref.live = null;
   s.refDoc = doc;
+  ref.alignedDoc = (previous?.follow ?? o.align) && doc.numPages === s.numPages ? doc : null;
+  s.refAlign = !!ref.alignedDoc;
+  ref.translationAlignment = doc.numPages === s.numPages ? payload.translationAlignment : null;
+  ref.translationDoc = ref.alignedDoc || (ref.translationAlignment ? doc : null);
+  const previewFile = /[/\\]previews[/\\][a-f0-9]{64}[/\\]page-(\d+)\.pdf$/i.exec(p);
+  ref.previewPage = ref.translationAlignment && previewFile ? Number(previewFile[1]) : 0;
+  ref.selection = previous?.selection && ref.alignedDoc ? {
+    ...previous.selection, doc, pendingScroll: false,
+    boxes: translatedSelectionBoxes(previous.selection.page, previous.selection.selected),
+  } : null;
+  ref.restoreScroll = previous?.scrollTop;
+  if (previous && ref.continuous?.doc === old && doc.numPages === ref.continuous.pages.length) {
+    replaceRefPreview(doc);
+  }
   s.refDocPages = doc.numPages;
   s.refPath = p;
   s.refName = String(name || payload.fileName || p.split(/[\\/]/).pop() || '');
-  ref.page = Math.min(doc.numPages, Math.max(1, Math.floor(+o.page || 1)));
+  ref.page = Math.min(doc.numPages, Math.max(1, Math.floor(previous?.page || +o.page || 1)));
   s.refPage = ref.page;
   // 标签也要跟着更新 refPage：会话保存读的是标签，只改全局状态会存下旧页码
   const t = currentTab();
-  if (t) { t.refPath = s.refPath; t.refName = s.refName; t.refPage = ref.page; }
+  if (t) { t.refPath = s.refPath; t.refName = s.refName; t.refPage = ref.page; t.refAlign = s.refAlign; }
   updateRefHeader();
   syncSplitPane({ relayout: false });
   scheduleSessionSave();
@@ -4830,16 +4866,263 @@ async function loadRefDoc(path, name, opts) {
 }
 App.loadRefDoc = loadRefDoc;
 
+const readingPages = new WeakMap();
+const exportingTranslations = new Map();
+
+function translateCurrentPdf() {
+  const { pdfDoc, filePath } = App.state;
+  if (!pdfDoc || App.state.mode !== 'pdf' || !filePath) {
+    toast('请先打开磁盘上的 PDF');
+    return;
+  }
+  if (ref.live?.doc === pdfDoc && App.state.split) {
+    scheduleTranslationScroll();
+    return;
+  }
+  clearRefDoc();
+  if (!readingPages.has(pdfDoc)) readingPages.set(pdfDoc, new Map());
+  const task = ref.live = { doc: pdfDoc, pages: readingPages.get(pdfDoc), inFlight: new Set() };
+  App.state.refPage = App.state.currentPage;
+  App.setSplitView(true, { persist: false });
+  syncSplitPane({ relayout: false });
+  window.pdfBridge.findPdfTranslation(filePath).then((path) => {
+    const current = () => ref.live === task && App.state.pdfDoc === pdfDoc && App.state.split;
+    if (path && current()) return loadRefDoc(path, '中文译文', { page: ref.page, align: true, isCurrent: current });
+  }).catch(() => {});
+}
+
+async function exportReadingTranslation() {
+  const { filePath } = App.state;
+  if (!filePath || exportingTranslations.has(filePath)) return;
+  exportingTranslations.set(filePath, { label: '正在准备导出组件…' });
+  updateReadingTranslationStatus();
+  $('ref-save-translation').disabled = true;
+  try {
+    const reply = await window.pdfBridge.translatePdfDocument({ path: filePath, save: true });
+    if (!reply.ok) toast(reply.error || '保存译文失败');
+    else if (!reply.canceled) toast('已保存中文译文');
+  } catch (_) { toast('保存译文失败，请重试'); }
+  finally {
+    exportingTranslations.delete(filePath);
+    $('ref-save-translation').disabled = exportingTranslations.has(App.state.filePath);
+    updateReadingTranslationStatus();
+  }
+}
+
+function updateReadingTranslationStatus() {
+  const row = $('ref-translation-status');
+  const label = $('ref-translation-label');
+  const progress = $('ref-translation-progress');
+  const live = ref.live?.doc === App.state.pdfDoc ? ref.live : null;
+  const state = live?.pages.get(ref.page);
+  const exporting = exportingTranslations.get(App.state.filePath);
+  row.hidden = !live && !exporting;
+  $('ref-retry-translation').hidden = !state?.error || !!exporting;
+  let message = '第 ' + ref.page + ' 页 · 正在提取文字…';
+  let value;
+  let total;
+  if (state?.blocks) {
+    total = state.blocks.length;
+    value = state.processed;
+    message = '第 ' + ref.page + ' 页 · ' + (total
+      ? '已译 ' + state.translated + '/' + total + ' 段'
+      : '没有可直接翻译的正文');
+    if (state.skipped) message += ' · ' + state.skipped + ' 段保留原文';
+    if (!state.done && !state.error && !state.processed) message += ' · 正在翻译…';
+  }
+  if (state?.error) message += ' · ' + state.error;
+  if (exporting) {
+    message = exporting.label;
+    value = exporting.percent;
+    total = 100;
+  }
+  if (label.textContent !== message) label.textContent = message;
+  progress.hidden = !!state?.error && !exporting || (!total && !!state?.done);
+  if (total) progress.max = total;
+  if (Number.isFinite(value)) progress.value = value;
+  else progress.removeAttribute('value');
+}
+
+function isReadingTranslationCurrent(live) {
+  return ref.live === live && App.state.pdfDoc === live.doc && App.state.split;
+}
+
+function readingTranslationBatch(state) {
+  const first = state.blocks[state.processed];
+  if (!state.processed) return [first];
+  const batch = [first];
+  let chars = first.text.length;
+  for (let i = state.processed + 1; i < state.blocks.length && batch.length < 8; i++) {
+    const block = state.blocks[i];
+    if (chars + block.text.length > 1200) break;
+    batch.push(block);
+    chars += block.text.length;
+  }
+  return batch;
+}
+
+function runReadingTranslation(live) {
+  if (!isReadingTranslationCurrent(live) || live.inFlight.size >= 2) return;
+  const active = ref.page;
+  const available = (page) => page <= live.doc.numPages && !live.inFlight.has(page) &&
+    !live.pages.get(page)?.done && !live.pages.get(page)?.error;
+  if (available(active)) translateReadingBatch(live, active);
+  if (live.inFlight.size >= 2 || [...live.inFlight].some((page) => page !== active)) return;
+  const state = live.pages.get(active);
+  if (!state?.done && !state?.error && (!state?.translated || live.prefetchPage !== active)) return;
+  const ahead = [active + 1, active + 2].filter(available);
+  // Prefer the first useful paragraph from both upcoming pages before filling
+  // in the rest. Keep one slot free or running the page actually on screen.
+  const page = ahead.find((n) => !live.pages.get(n)?.translated) ?? ahead[0];
+  if (page) translateReadingBatch(live, page);
+}
+
+async function translateReadingBatch(live, page) {
+  live.inFlight.add(page);
+  if (!live.pages.has(page)) live.pages.set(page, { translated: 0, processed: 0, skipped: 0 });
+  const state = live.pages.get(page);
+  try {
+    if (!state.blocks) {
+      const data = await reflowPageData(live.doc, page);
+      if (!isReadingTranslationCurrent(live)) return;
+      const blocks = Reflow.reflowPage(data.items, { width: data.width, positioned: true, dropRunning: false });
+      state.lines = blocks.flatMap((block) => block.lines);
+      state.blocks = blocks
+        .filter(({ text }) => text.length <= 4000 &&
+          (/[a-z]{2,}/.test(text) || /\b[A-Z]{3,}\s+[A-Z]{3,}\b/.test(text)));
+      state.width = data.width;
+      state.done = !state.blocks.length;
+    }
+    if (page === ref.page) updateReadingTranslationStatus();
+    else if (page < ref.page || page > ref.page + 2) return;
+    if (!state.done) {
+      const batch = readingTranslationBatch(state);
+      const reply = await window.pdfBridge.translateReadingText(batch.map(({ text }) => text));
+      if (!isReadingTranslationCurrent(live)) return;
+      if (reply?.error) throw new Error(reply.error);
+      batch.forEach((block, index) => {
+        block.translation = reply.translations[index];
+        if (block.translation) state.translated++;
+        else state.skipped++;
+      });
+      state.processed += batch.length;
+      state.done = state.processed === state.blocks.length;
+      const entry = ref.continuous?.pages[page - 1];
+      if (entry?.liveOriginal && entry.canvas) paintReadingTranslation(entry, state);
+    }
+  } catch (error) {
+    if (isReadingTranslationCurrent(live)) state.error = error.message || '翻译失败，请重试。';
+  } finally {
+    live.inFlight.delete(page);
+    if (isReadingTranslationCurrent(live)) {
+      if (page === ref.page) updateReadingTranslationStatus();
+      runReadingTranslation(live);
+    }
+  }
+}
+
+function anchoredReadingTranslation(text, left, top, pageWidth, pageHeight) {
+  const detail = document.createElement('details');
+  detail.className = 'ref-live-detail';
+  const panelWidth = Math.min(320, pageWidth);
+  const anchor = Math.max(0, Math.min(pageWidth - 42, left - 40));
+  detail.style.left = anchor + 'px';
+  detail.style.top = Math.max(0, Math.min(pageHeight - 19, top)) + 'px';
+  detail.classList.toggle('opens-up', top > pageHeight / 2);
+  detail.style.setProperty('--detail-width', panelWidth + 'px');
+  detail.style.setProperty('--detail-offset', Math.min(0, pageWidth - panelWidth - anchor) + 'px');
+  const summary = document.createElement('summary');
+  summary.textContent = '译文';
+  const paragraph = document.createElement('p');
+  paragraph.lang = 'zh-Hans';
+  paragraph.textContent = text;
+  detail.append(summary, paragraph);
+  return detail;
+}
+
+function paintReadingTranslation(entry, state) {
+  if (!state?.blocks || !entry.liveOriginal) return;
+  const scale = entry.viewport.width / state.width;
+  const layer = entry.liveLayer;
+  const nodes = entry.translationNodes ||= new Map();
+  const added = [];
+  const selected = ref.live.selected;
+  for (const block of state.blocks) {
+    if (!block.translation) continue;
+    const lines = block.lines;
+    const active = selected?.page === entry.page && selected.rects.some((rect) =>
+      lines.some((line) => rect.x < line.x2 && rect.x + rect.w > line.x &&
+        rect.y < line.y + line.h * 0.2 && rect.y + rect.h > line.y - line.h));
+    const existing = nodes.get(block);
+    if (existing) {
+      existing.classList.toggle('active', !!active);
+      continue;
+    }
+    const left = Math.min(...lines.map((line) => line.x));
+    const right = Math.max(...lines.map((line) => line.x2));
+    const top = Math.min(...lines.map((line) => line.y - line.h));
+    const bottom = Math.max(...lines.map((line) => line.y + line.h * 0.17));
+    const node = document.createElement('p');
+    nodes.set(block, node);
+    node.lang = 'zh-Hans';
+    node.textContent = block.translation;
+    node.classList.toggle('active', !!active);
+    const continuous = lines.every((line, i) => Math.abs(line.x - left) <= line.h * 1.75 &&
+      (!i || line.y - lines[i - 1].y < Math.max(line.h, lines[i - 1].h) * 2));
+    const overlap = state.lines.some((line) => !lines.includes(line) &&
+      Math.min(right, line.x2) - Math.max(left, line.x) > 1 &&
+      Math.min(bottom, line.y + line.h * 0.17) - Math.max(top, line.y - line.h) > line.h * 0.22);
+    if (!continuous || overlap || /[=∑√]/.test(block.text)) {
+      const detail = anchoredReadingTranslation(block.translation, left * scale, top * scale,
+        entry.viewport.width, entry.viewport.height);
+      detail.classList.toggle('active', !!active);
+      nodes.set(block, detail);
+      layer.append(detail);
+      continue;
+    }
+    const font = Math.max(8, block.size * scale * 0.95);
+    node.classList.add('ref-live-text');
+    Object.assign(node.style, {
+      left: (left * scale - 1) + 'px', top: (top * scale - 1) + 'px',
+      width: ((right - left) * scale + 2) + 'px', height: ((bottom - top) * scale + 2) + 'px',
+      fontSize: font + 'px',
+    });
+    layer.append(node);
+    added.push({ block, node, font, active });
+  }
+  const tooLong = ({ node }) => node.scrollHeight > node.clientHeight + 1 || node.scrollWidth > node.clientWidth + 1;
+  const overflow = added.filter(tooLong);
+  for (const { node, font } of overflow) node.style.fontSize = Math.max(8, font * 0.85) + 'px';
+  for (const { block, node, active } of overflow.filter(tooLong)) {
+    const detail = anchoredReadingTranslation(block.translation, node.offsetLeft, node.offsetTop,
+      entry.viewport.width, entry.viewport.height);
+    detail.classList.toggle('active', !!active);
+    nodes.set(block, detail);
+    node.replaceWith(detail);
+  }
+  if (selected?.pendingScroll && selected.page === entry.page) {
+    const match = layer.querySelector('.active');
+    if (match) {
+      selected.pendingScroll = false;
+      match.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }
+}
+
 function clearRefDoc() {
   const s = App.state;
   refLoadSeq++;
+  ref.live = null;
   if (s.refDoc) { s.refDoc.loadingTask.destroy().catch(() => {}); }
   s.refDoc = null;
   s.refDocPages = 0;
   s.refPath = '';
   s.refName = '';
+  s.refAlign = false;
+  ref.translationDoc = null;
+  ref.previewPage = 0;
   const t = currentTab();
-  if (t) { t.refPath = ''; t.refName = ''; }
+  if (t) { t.refPath = ''; t.refName = ''; t.refAlign = false; }
   updateRefHeader();
   if (s.split && hasDoc(s) && s.mode === 'pdf') syncSplitPane({ relayout: false });
   scheduleSessionSave();
@@ -4853,6 +5136,12 @@ function unloadRefDoc() {
   if (s.refDoc) { s.refDoc.loadingTask.destroy().catch(() => {}); }
   s.refDoc = null;
   s.refDocPages = 0;
+  ref.alignedDoc = null;
+  ref.translationAlignment = null;
+  ref.translationDoc = null;
+  ref.previewPage = 0;
+  ref.selection = null;
+  ref.rendered = null;
 }
 
 // ---------- 对照文献选择器 ----------
@@ -4931,12 +5220,295 @@ function refSetPage(n, opts) {
   if (t) t.refPage = ref.page;
   const inp = $('ref-page');
   if (inp) { inp.value = String(ref.page); inp.max = String(total); }
-  if (!opts || opts.render !== false) refRender();
+  if (!opts || opts.render !== false) refRender({ jump: true });
   scheduleSessionSave();
 }
 App.refSetPage = refSetPage;
 
-async function refRender() {
+function paintRefSelection(rendered, scroll) {
+  const layer = $('ref-selection');
+  const anchor = ref.selection;
+  layer.replaceChildren();
+  layer.setAttribute('hidden', '');
+  if (!anchor || !rendered || anchor.doc !== rendered.doc || anchor.page !== rendered.page ||
+      ref.alignedDoc !== anchor.doc ||
+      !anchor.view.every((v, i) => Math.abs(v - rendered.view[i]) < 1)) return;
+
+  const { viewport } = rendered;
+  layer.setAttribute('viewBox', '0 0 ' + viewport.width + ' ' + viewport.height);
+  let top = Infinity;
+  let bottom = -Infinity;
+  for (const [left, topPdf, right, bottomPdf] of anchor.boxes) {
+    const [x1, y1] = viewport.convertToViewportPoint(left, topPdf);
+    const [x2, y2] = viewport.convertToViewportPoint(right, bottomPdf);
+    const rect = document.createElementNS(layer.namespaceURI, 'rect');
+    rect.setAttribute('x', Math.min(x1, x2));
+    rect.setAttribute('y', Math.min(y1, y2));
+    rect.setAttribute('width', Math.abs(x2 - x1));
+    rect.setAttribute('height', Math.abs(y2 - y1));
+    layer.append(rect);
+    top = Math.min(top, y1, y2);
+    bottom = Math.max(bottom, y1, y2);
+  }
+  layer.removeAttribute('hidden');
+  if (scroll) {
+    const body = $('ref-body');
+    const sheet = rendered.sheet || $('ref-sheet');
+    const bounds = body.getBoundingClientRect();
+    const y = sheet.getBoundingClientRect().top - bounds.top + body.scrollTop;
+    const scale = sheet.clientHeight / viewport.height;
+    body.scrollTop = y + (top + bottom) * scale / 2 - body.clientHeight / 2;
+  }
+}
+
+function clearRefPages() {
+  const host = $('ref-pages');
+  const layer = $('ref-selection');
+  $('ref-sheet').append(layer);
+  layer.setAttribute('hidden', '');
+  if (ref.continuous?.frame) cancelAnimationFrame(ref.continuous.frame);
+  for (const entry of ref.continuous?.pages || []) entry.task?.cancel();
+  ref.continuous = null;
+  host.replaceChildren();
+  host.hidden = true;
+  $('ref-pane').classList.remove('ref-continuous');
+}
+
+function replaceRefPreview(doc) {
+  const layout = ref.continuous;
+  layout.doc = doc;
+  layout.nearby.clear();
+  for (const entry of layout.pages) {
+    entry.request = (entry.request || 0) + 1;
+    entry.task?.cancel();
+    entry.task = null;
+    entry.canvas?.remove();
+    entry.canvas = null;
+    entry.viewport = null;
+    entry.loading = false;
+    entry.pending = false;
+    entry.sheet.querySelector('.ref-page-pending')?.remove();
+  }
+  $('ref-selection').setAttribute('hidden', '');
+  ref.rendered = null;
+  // Keep the same page containers so converting placeholders to canvases cannot move the viewport.
+  $('ref-body').scrollTop = ref.restoreScroll;
+  ref.restoreScroll = undefined;
+}
+
+function showRefPageSelection(entry, scroll) {
+  (entry.liveOriginal || entry.sheet).append($('ref-selection'));
+  paintRefSelection(entry, scroll);
+}
+
+async function renderRefScrollPage(layout, entry) {
+  const request = entry.request = (entry.request || 0) + 1;
+  const current = () => ref.continuous === layout && entry.request === request;
+  entry.loading = true;
+  try {
+    const page = await layout.doc.getPage(entry.page);
+    if (!current()) return;
+    const base = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({ scale: layout.width / base.width });
+    (entry.liveOriginal || entry.sheet).style.height = Math.round(viewport.height) + 'px';
+    Object.assign(entry, { viewport, view: page.view, doc: layout.doc });
+    if (ref.selection?.page === entry.page) {
+      showRefPageSelection(entry, ref.selection.pendingScroll === true);
+      ref.selection.pendingScroll = false;
+    }
+    const canvas = document.createElement('canvas');
+    const raster = pageRaster(viewport, 2_000_000);
+    canvas.width = raster.width;
+    canvas.height = raster.height;
+    entry.canvas = canvas;
+    (entry.liveOriginal || entry.sheet).prepend(canvas);
+    if (entry.liveOriginal) paintReadingTranslation(entry, ref.live?.pages.get(entry.page));
+    const task = page.render({ canvasContext: canvas.getContext('2d'), viewport, transform: raster.transform });
+    entry.task = task;
+    await task.promise;
+    if (current() && ref.page === entry.page) ref.rendered = entry;
+  } catch (_) {
+    if (current()) {
+      entry.canvas?.remove();
+      entry.canvas = null;
+    }
+  } finally {
+    if (current()) {
+      entry.loading = false;
+      entry.task = null;
+    }
+  }
+}
+
+function refreshRefScroll(layout) {
+  if (ref.continuous !== layout) return;
+  const body = $('ref-body');
+  const pages = layout.pages;
+  const middle = body.scrollTop + body.clientHeight * 0.45;
+  let low = 0;
+  let high = pages.length - 1;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    const sheet = pages[mid].sheet;
+    if (sheet.offsetTop + sheet.offsetHeight < middle) low = mid + 1;
+    else high = mid;
+  }
+  const active = pages[low];
+  if (active.page !== ref.page) refSetPage(active.page, { render: false });
+  if (active.viewport) ref.rendered = active;
+  const next = new Set(pages.slice(Math.max(0, low - 2), low + 4));
+  for (const entry of layout.nearby) {
+    if (next.has(entry)) continue;
+    entry.request++;
+    entry.task?.cancel();
+    entry.task = null;
+    entry.loading = false;
+    entry.canvas?.remove();
+    entry.canvas = null;
+    // Keep the positioned translation while releasing the heavier canvas.
+  }
+  layout.nearby = next;
+  for (const entry of [active, ...next]) {
+    if (!entry.pending && !entry.loading && !entry.canvas) renderRefScrollPage(layout, entry);
+  }
+  if (layout.live && ref.live) {
+    const pageEnd = active.sheet.offsetTop + active.sheet.offsetHeight * 0.8;
+    ref.live.prefetchPage = body.scrollTop + body.clientHeight >= pageEnd ? active.page : 0;
+    updateReadingTranslationStatus();
+    runReadingTranslation(ref.live);
+  }
+}
+
+function showContinuousRef(doc, jump) {
+  const body = $('ref-body');
+  const host = $('ref-pages');
+  $('ref-pane').classList.add('ref-continuous');
+  const width = Math.max(1, body.clientWidth - 28);
+  const live = ref.live?.doc === doc && !App.state.refDoc;
+  let layout = ref.continuous;
+  if (layout?.doc !== doc || layout.width !== width || layout.live !== live) {
+    const ratio = layout?.doc === doc ? body.scrollTop / Math.max(1, body.scrollHeight - body.clientHeight) : null;
+    clearRefPages();
+    $('ref-pane').classList.add('ref-continuous');
+    $('ref-canvas').hidden = true;
+    $('ref-empty').hidden = true;
+    host.hidden = false;
+    const pages = Array.from({ length: doc.numPages }, (_, i) => {
+      const page = i + 1;
+      const unit = App.pageEl(page)?._unit || { w: 595, h: 842 };
+      const sheet = document.createElement('div');
+      sheet.className = 'ref-scroll-page';
+      sheet.dataset.page = String(page);
+      const height = Math.round(width * unit.h / unit.w) + 'px';
+      if (live) {
+        const liveOriginal = document.createElement('div');
+        const liveLayer = document.createElement('div');
+        liveOriginal.style.height = height;
+        liveOriginal.className = 'ref-live-original';
+        liveLayer.className = 'ref-live-layer';
+        liveOriginal.append(liveLayer);
+        sheet.append(liveOriginal);
+        return { page, sheet, liveOriginal, liveLayer };
+      }
+      sheet.style.height = height;
+      const pending = !!ref.previewPage && page !== ref.previewPage;
+      if (pending) {
+        const label = document.createElement('span');
+        label.className = 'ref-page-pending';
+        label.textContent = '第 ' + page + ' 页 · 尚未翻译';
+        sheet.append(label);
+      }
+      return { page, sheet, pending };
+    });
+    const fragment = document.createDocumentFragment();
+    for (const entry of pages) fragment.append(entry.sheet);
+    host.replaceChildren(fragment);
+    ref.continuous = layout = { doc, width, pages, live, nearby: new Set() };
+    scheduleTranslationScroll();
+    if (ref.restoreScroll !== undefined) {
+      body.scrollTop = ref.restoreScroll;
+      ref.restoreScroll = undefined;
+      jump = false;
+    } else if (ratio === null) jump = true;
+    else body.scrollTop = ratio * Math.max(0, body.scrollHeight - body.clientHeight);
+  }
+  const entry = layout.pages[ref.page - 1];
+  if (jump && entry) body.scrollTop = entry.sheet.offsetTop;
+  $('ref-page').max = String(doc.numPages);
+  $('ref-count').textContent = '/ ' + doc.numPages;
+  refreshRefScroll(layout);
+}
+
+function translatedSelectionBoxes(page, selected) {
+  const pairs = ref.translationAlignment?.[page - 1];
+  if (!pairs?.length) return selected;
+  const boxes = new Set();
+  for (const box of selected) {
+    const [left, bottom, right, top] = box;
+    let match = box;
+    let bestArea = (right - left) * (top - bottom) * 0.2;
+    for (const [[sx1, sy1, sx2, sy2], target] of pairs) {
+      const width = Math.max(0, Math.min(right, sx2) - Math.max(left, sx1));
+      const height = Math.max(0, Math.min(top, sy2) - Math.max(bottom, sy1));
+      if (width * height > bestArea) {
+        bestArea = width * height;
+        match = target;
+      }
+    }
+    boxes.add(match);
+  }
+  return [...boxes];
+}
+
+App.followRefSelection = function (group) {
+  const s = App.state;
+  if (s.split && ref.live?.doc === s.pdfDoc && !s.refDoc) {
+    const previous = ref.live.selected;
+    ref.live.selected = group ? { page: group[0], rects: group[1], pendingScroll: true } : null;
+    if (group && ref.page !== group[0]) refSetPage(group[0]);
+    for (const page of new Set([previous?.page, group?.[0]])) {
+      const entry = ref.continuous?.pages[page - 1];
+      if (entry?.canvas) paintReadingTranslation(entry, ref.live.pages.get(page));
+    }
+    return;
+  }
+  if (!s.split || !s.refDoc || ref.alignedDoc !== s.refDoc) return;
+  ref.selection = null;
+  if (!group) { paintRefSelection(null); return; }
+  const [page, rects] = group;
+  const original = App.pageEl(page)?._pdfPage;
+  if (!original || !rects.length) return;
+  const base = original.getViewport({ scale: 1 });
+  const selected = rects.map(({ x, y, w, h }) => {
+    const [x1, y1] = base.convertToPdfPoint(x, y);
+    const [x2, y2] = base.convertToPdfPoint(x + w, y + h);
+    return [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)];
+  });
+  ref.selection = {
+    doc: s.refDoc, page, view: original.view,
+    selected,
+    boxes: translatedSelectionBoxes(page, selected),
+  };
+  if (ref.continuous?.doc === s.refDoc) {
+    const entry = ref.continuous.pages[page - 1];
+    refSetPage(page, { render: false });
+    if (entry.viewport) showRefPageSelection(entry, true);
+    else {
+      paintRefSelection(null);
+      ref.selection.pendingScroll = true;
+      showContinuousRef(s.refDoc, true);
+    }
+    return;
+  }
+  const rendered = ref.rendered;
+  const ready = rendered?.doc === s.refDoc && rendered.page === page && rendered.seq === ref.seq;
+  ref.selection.pendingScroll = !ready;
+  if (!ready) paintRefSelection(null);
+  refSetPage(page, { render: !ready });
+  if (ready) paintRefSelection(rendered, true);
+};
+
+async function refRender(opts) {
   const s = App.state;
   const pane = $('ref-pane'), cv = $('ref-canvas'), body = $('ref-body'), empty = $('ref-empty');
   if (!pane || !cv || !body) return;
@@ -4948,7 +5520,15 @@ async function refRender() {
   const doc = s.refDoc || s.pdfDoc;
   const total = refTotal();
   if (!doc || !total) { cv.hidden = true; return; }
+  if ((s.refDoc && ref.translationDoc === doc) || (!s.refDoc && ref.live?.doc === doc)) {
+    ref.seq++;
+    if (ref.task) { ref.task.cancel(); ref.task = null; }
+    showContinuousRef(doc, opts?.jump);
+    return;
+  }
+  if (ref.continuous) clearRefPages();
   const seq = ++ref.seq;
+  $('ref-selection').setAttribute('hidden', '');
   const pageNo = Math.min(total, Math.max(1, ref.page));
   let page;
   try { page = await doc.getPage(pageNo); } catch (_) { return; }
@@ -4985,6 +5565,9 @@ async function refRender() {
   if (cnt) cnt.textContent = '/ ' + total;
   const inp = $('ref-page');
   if (inp) { inp.value = String(pageNo); inp.max = String(total); }
+  ref.rendered = { doc, page: pageNo, viewport: vp, view: page.view, seq };
+  paintRefSelection(ref.rendered, ref.selection?.pendingScroll === true);
+  if (ref.selection) ref.selection.pendingScroll = false;
 }
 
 function syncSplitPane(opts) {
@@ -5015,11 +5598,13 @@ function syncSplitPane(opts) {
     // 对照文献按需加载：分屏没开时不去读第二份 PDF
     if (pendingCross) {
       // 带上标签 / 会话里记的对照页，重开分屏时回到上次看的那页
-      loadRefDoc(s.refPath, s.refName, { page: s.refPage }).catch(() => {});
+      loadRefDoc(s.refPath, s.refName, { page: s.refPage, align: s.refAlign }).catch(() => {});
     } else {
       refRender();   // 读 clientWidth 会强制同步布局，隐藏窗口里也不依赖 rAF
     }
   } else {
+    ref.live = null;
+    if (ref.continuous) clearRefPages();
     delete ref.pendingOffset;
     ref.seq++;   // 作废正在跑的参考页渲染
     if (ref.task) { try { ref.task.cancel(); } catch (_) {} ref.task = null; }
@@ -5062,6 +5647,26 @@ function scheduleRefFollow() {
     if (!App.state.split || !ref.follow) return;
     refSetPage(Math.min(App.state.numPages, (App.state.currentPage || 1) + 1));
   }, 180);
+}
+
+let translationScrollFrame = 0;
+function scheduleTranslationScroll() {
+  if (!ref.continuous || !App.state.split || translationScrollFrame) return;
+  translationScrollFrame = requestAnimationFrame(() => {
+    translationScrollFrame = 0;
+    const layout = ref.continuous;
+    if (!layout || !App.state.split || App.state.mode !== 'pdf') return;
+    const anchor = captureScrollAnchor();
+    const number = anchor?.page || App.state.currentPage;
+    const entry = layout.pages[number - 1];
+    if (!entry) return;
+    const body = $('ref-body');
+    const page = (entry.liveOriginal || entry.sheet).getBoundingClientRect();
+    const fraction = Math.max(0, Math.min(1, anchor?.frac || 0));
+    const position = body.scrollTop + page.top - body.getBoundingClientRect().top +
+      fraction * page.height - body.clientHeight * ANCHOR_REF;
+    body.scrollTop = Math.max(0, Math.min(body.scrollHeight - body.clientHeight, position));
+  });
 }
 
 // ---------- 缩放控制 ----------
@@ -5175,6 +5780,7 @@ function relayoutKeepingPosition(anchor) {
   const a = anchor || captureScrollAnchor();
   applyLayout();
   restoreScrollAnchor(a);
+  scheduleTranslationScroll();
 }
 App.relayoutKeepingPosition = relayoutKeepingPosition;
 App.captureScrollAnchor = captureScrollAnchor;
@@ -6055,6 +6661,49 @@ function bind() {
   if (E.rotateLeft) E.rotateLeft.addEventListener('click', () => App.rotateView(-90));
   if (E.rotateRight) E.rotateRight.addEventListener('click', () => App.rotateView(90));
   if (E.split) E.split.addEventListener('click', () => App.setSplitView(!App.state.split));
+  $('btn-translate-pdf').addEventListener('click', translateCurrentPdf);
+  $('ref-save-translation').addEventListener('click', exportReadingTranslation);
+  $('ref-retry-translation').addEventListener('click', () => {
+    const live = ref.live;
+    const state = live?.pages.get(ref.page);
+    if (!state) return;
+    state.error = null;
+    updateReadingTranslationStatus();
+    runReadingTranslation(live);
+  });
+  $('ref-body').addEventListener('scroll', () => {
+    const layout = ref.continuous;
+    if (!layout || layout.frame) return;
+    layout.frame = requestAnimationFrame(() => {
+      layout.frame = 0;
+      refreshRefScroll(layout);
+    });
+  }, { passive: true });
+  E.viewer.addEventListener('scroll', scheduleTranslationScroll, { passive: true });
+  window.pdfBridge.onPdfTranslationStatus?.(({ source, stage, progress }) => {
+    const task = exportingTranslations.get(source);
+    if (!task) return;
+    const messages = {
+      setup: '正在准备导出组件…',
+      model: '正在准备本机英译中模型…',
+      layout: '正在初始化 PDF 排版…',
+    };
+    const stages = {
+      'Parse PDF and Create Intermediate Representation': '读取 PDF',
+      DetectScannedFile: '检查扫描页', 'Parse Page Layout': '分析版面',
+      'Parse Paragraphs': '识别段落', 'Parse Formulas and Styles': '识别字体和公式',
+      'Translate Paragraphs': '翻译正文', Typesetting: '排版', 'Add Fonts': '加载字体',
+      'Generate drawing instructions': '生成页面内容', 'Subset font': '处理字体', 'Save PDF': '写入 PDF',
+    };
+    if (progress) {
+      task.percent = progress.overall_progress ?? task.percent;
+      const step = stages[progress.stage] || '处理 PDF';
+      const count = progress.stage_total ? ' · ' + progress.stage_current + '/' + progress.stage_total : '';
+      task.label = '导出译文 · ' + step + count +
+        (Number.isFinite(task.percent) ? ' · ' + Math.round(task.percent) + '%' : '');
+    } else if (messages[stage]) task.label = messages[stage];
+    if (source === App.state.filePath) updateReadingTranslationStatus();
+  });
   if (E.refClose) E.refClose.addEventListener('click', () => App.setSplitView(false));
   if (E.refPrev) E.refPrev.addEventListener('click', () => { ref.follow = false; if (E.refFollow) E.refFollow.checked = false; refSetPage(ref.page - 1); });
   if (E.refNext) E.refNext.addEventListener('click', () => { ref.follow = false; if (E.refFollow) E.refFollow.checked = false; refSetPage(ref.page + 1); });
@@ -6062,6 +6711,15 @@ function bind() {
   if (E.refFollow) E.refFollow.addEventListener('change', () => {
     ref.follow = !!E.refFollow.checked;
     if (ref.follow) refSetPage(Math.min(refTotal() || 1, (App.state.currentPage || 1) + 1));
+  });
+  $('ref-follow-selection').addEventListener('change', (e) => {
+    ref.alignedDoc = e.target.checked ? App.state.refDoc : null;
+    App.state.refAlign = !!ref.alignedDoc;
+    const tab = currentTab();
+    if (tab) tab.refAlign = App.state.refAlign;
+    scheduleSessionSave();
+    ref.selection = null;
+    paintRefSelection(null);
   });
   // 跨文档对照：选另一篇文献挂到参考视图
   if (E.refPick) E.refPick.addEventListener('click', () => openRefPicker());
@@ -6079,6 +6737,22 @@ function bind() {
       toast('已退回同一份文档的另一页');
     });
     if (q) q.addEventListener('input', renderRefPickerItems);
+    const translationFile = $('ref-translation-file');
+    $('ref-picker-translation').addEventListener('click', () => translationFile.click());
+    translationFile.addEventListener('change', async () => {
+      const file = translationFile.files[0];
+      translationFile.value = '';
+      if (!file) return;
+      const path = window.pdfBridge.pathForFile(file);
+      if (!path || !/\.pdf$/i.test(path)) { toast('请选择 PDF 格式的译稿'); return; }
+      const source = App.state.pdfDoc;
+      closeRefPicker();
+      const ok = await loadRefDoc(path, file.name, {
+        page: App.state.currentPage, align: true,
+        isCurrent: () => source === App.state.pdfDoc && App.state.split,
+      });
+      if (ok && App.state.refDocPages !== App.state.numPages) toast('译稿与原文页数不同，无法跟随选区');
+    });
     if (list) list.addEventListener('click', async (e) => {
       if (e.target.closest('[data-ref-retry]')) { await loadRefPickerItems(); return; }
       const btn = e.target.closest('[data-ref-path]');
@@ -6156,7 +6830,7 @@ function bind() {
             return makeTab({ ...payload,
               rotation: normRot(t.rotation || 0),
               refPage: Math.max(1, Math.floor(+t.refPage || t.page || 1)),
-              refPath: t.refPath || '', refName: t.refName || '',
+              refPath: t.refPath || '', refName: t.refName || '', refAlign: !!t.refAlign,
             });
           } catch (_) { return null; }
         }))).filter(Boolean);
@@ -6459,6 +7133,7 @@ function bind() {
       e.preventDefault();
       return;
     }
+    if ($('selection-translation')?.open) return;
     if (e.key === 'Escape' && importLib.open) { closeImportLib(); e.preventDefault(); return; }
     if (e.key === 'Escape' && cmd.open) { closeCmd(); e.preventDefault(); return; }
     if (e.key === 'Escape' && refi.open) { closeRefImport(); e.preventDefault(); return; }
@@ -6910,7 +7585,12 @@ function bind() {
   if ($('reflow-width')) $('reflow-width').addEventListener('input', (e) => {
     reflow.width = Number(e.target.value) || 660; reflowApplyStyle(); reflowSavePrefs();
   });
+  $('reflow-pages').addEventListener('click', (e) => {
+    const button = e.target.closest('.rf-translate');
+    if (button) translateReflowPage(button);
+  });
   if ($('reflow-pages')) $('reflow-pages').addEventListener('dblclick', (e) => {
+    if (e.target.closest('.rf-page-tools, .rf-translation')) return;
     const sec = e.target.closest('.rf-page');
     if (sec) reflowJumpTo(Number(sec.dataset.page));
   });
@@ -7223,12 +7903,12 @@ function reflowSavePrefs() {
 
 // 取哪份文档由调用方给死：不能每页都从 App.state.pdfDoc 现取——
 // 重排是长任务，中途切文档后全局早已换成新文档，旧任务会按旧页数读新页。
-async function reflowPageData(doc, n) {
+async function reflowPageData(doc, n, ocrItems) {
   const page = await doc.getPage(n);
   const vp = page.getViewport({ scale: 1 });
-  const tc = await page.getTextContent();
+  const textItems = ocrItems || (await page.getTextContent()).items;
   const items = [];
-  for (const item of (tc && tc.items) || []) {
+  for (const item of textItems || []) {
     if (!item || !item.str) continue;
     const tx = window.pdfjsLib.Util.transform(vp.transform, item.transform);
     const fh = Math.hypot(tx[2], tx[3]);
@@ -7244,15 +7924,68 @@ function reflowBlocksHtml(blocks) {
   for (const b of blocks) {
     if (b.type === 'li') {
       if (!listOpen) { out.push('<ul class="rf-list">'); listOpen = true; }
-      out.push('<li>' + escHtml(b.text) + '</li>');
+      out.push('<li class="rf-source"><span>' + escHtml(b.text) + '</span></li>');
       continue;
     }
     if (listOpen) { out.push('</ul>'); listOpen = false; }
-    if (b.type === 'h2' || b.type === 'h3') out.push('<' + b.type + '>' + escHtml(b.text) + '</' + b.type + '>');
-    else out.push('<p>' + escHtml(b.text) + '</p>');
+    const tag = b.type === 'h2' || b.type === 'h3' ? b.type : 'p';
+    out.push('<div class="rf-source"><' + tag + '>' + escHtml(b.text) + '</' + tag + '></div>');
   }
   if (listOpen) out.push('</ul>');
   return out.join('');
+}
+
+async function translateReflowPage(button) {
+  const page = button.closest('.rf-page');
+  const status = page.querySelector('.rf-translation-status');
+  const existing = page.querySelectorAll('.rf-translation');
+  if (existing.length) {
+    const hide = !existing[0].hidden;
+    existing.forEach((node) => { node.hidden = hide; });
+    button.textContent = hide ? '显示译文' : '隐藏译文';
+    button.setAttribute('aria-pressed', String(!hide));
+    return;
+  }
+
+  const blocks = [...page.querySelectorAll('.rf-source')];
+  const translations = [];
+  const batches = [];
+  let size = 0;
+  for (const block of blocks) {
+    const text = block.firstElementChild.textContent;
+    if (!batches.length || batches.at(-1).length === 12 || size + text.length > 12000) {
+      batches.push([]);
+      size = 0;
+    }
+    batches.at(-1).push(text);
+    size += text.length;
+  }
+
+  button.disabled = true;
+  status.textContent = '正在翻译本页…';
+  try {
+    for (const batch of batches) {
+      const reply = await window.pdfBridge.translateEnglish(batch);
+      if (!page.isConnected) return;
+      if (reply.error) throw new Error(reply.error);
+      translations.push(...reply.translations);
+      status.textContent = '正在翻译 ' + translations.length + ' / ' + blocks.length + ' 段…';
+    }
+    blocks.forEach((block, index) => {
+      const translation = document.createElement('div');
+      translation.className = 'rf-translation';
+      translation.lang = 'zh-Hans';
+      translation.textContent = translations[index];
+      block.append(translation);
+    });
+    status.textContent = '';
+    button.textContent = '隐藏译文';
+    button.setAttribute('aria-pressed', 'true');
+  } catch (error) {
+    if (page.isConnected) status.textContent = error.message || '本页翻译失败，请重试。';
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function reflowApplyStyle() {
@@ -7318,12 +8051,14 @@ async function openReflow() {
   if (!cap) { note.textContent = '这份文档没有可读页'; reflow.busy = false; return; }
 
   const collected = [];
+  const ocrPages = s.ocrPages;
   try {
+    if (s.ocrRestore) await s.ocrRestore;
     for (let n = 1; n <= cap; n++) {
       if (!alive()) return;   // 中途关了 / 换了文档：后面的页不读，也不许再写 DOM
       if (note) note.textContent = '正在读文字 ' + n + ' / ' + cap + '…';
       let data = null;
-      try { data = await reflowPageData(doc0, n); } catch (_) { data = null; }
+      try { data = await reflowPageData(doc0, n, ocrPages?.get(n)?.items); } catch (_) { data = null; }
       if (!alive()) return;   // await 期间切走了：这页属于旧文档，丢掉
       if (data && data.items.length) collected.push(data);
       // 每 8 页让出一次主线程，滚动条和关闭按钮才不算卡死
@@ -7338,6 +8073,8 @@ async function openReflow() {
     } else {
       pagesBox.innerHTML = doc.map((pg) => (
         '<section class="rf-page" data-page="' + pg.page + '" title="双击回到 PDF 第 ' + pg.page + ' 页">' +
+        '<div class="rf-page-tools"><button type="button" class="ld-btn rf-translate" aria-pressed="false" title="将本页英文段落译成简体中文">翻译本页</button>' +
+        '<span class="rf-translation-status" role="status"></span></div>' +
         reflowBlocksHtml(pg.blocks) +
         '<div class="rf-pagemark">第 ' + pg.page + ' 页</div>' +
         '</section>'

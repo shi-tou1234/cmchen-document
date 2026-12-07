@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const { atomicWrite, atomicCreate } = require('./atomic-file');
 const { createSidecarStore } = require('./sidecar-store.js');
 const resources = require('./data-resources');
+const documentTranslation = require('./document-translation');
 
 const settings = require('./settings.js');
 const search = require('./search-service.js');
@@ -253,6 +254,7 @@ function saveSessionInfo(info) {
         // 2026-10-29：对照视图挂的另一篇文献（空 = 用当前文档的另一页）
         refPath: String(t.refPath || '').slice(0, 1024),
         refName: String(t.refName || '').slice(0, 200),
+        refAlign: t.refAlign === true,
       });
       if (tabs.length >= MAX_SESSION_TABS) break;
     }
@@ -276,6 +278,7 @@ function readSessionInfo() {
         refPage: Math.max(1, Math.floor(+t.refPage) || 1),
         refPath: String(t.refPath || '').slice(0, 1024),
         refName: String(t.refName || '').slice(0, 200),
+        refAlign: t.refAlign === true,
       })).slice(0, MAX_SESSION_TABS),
     };
   } catch (_) { return { saved: 0, active: '', tabs: [] }; }
@@ -301,6 +304,10 @@ ipcMain.handle('open-doc-path', async (_e, info) => {
   }
   const payload = await readDocPayload(p, { startPage: page });
   if (!payload.ok) return payload;
+  if (info.alignmentSource && payload.kind !== 'rich') {
+    payload.translationAlignment = await require('./translation-alignment')
+      .readTranslationAlignment(info.alignmentSource, p, payload.data);
+  }
   const libItem = library.findItemByPath(p);
   if (libItem) Object.assign(payload, citationInfo(libItem), { itemKey: libItem.key });
   // 页码以库 / 最近打开里记的为准（随翻页实时更新），会话快照只在没记录时兜底
@@ -1918,6 +1925,94 @@ ipcMain.handle('lib-update-note', (_e, info) => (info ? library.updateNote(info.
 ipcMain.handle('lib-remove-note', (_e, info) => (info ? library.removeNote(info.key, info.id) : false));
 
 // ---------- 设置 / 备份 / 数据目录 ----------
+function translationRuntime() {
+  const scriptDir = app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked', 'src') : __dirname;
+  return { root: path.join(app.getPath('userData'), 'translation'), script: path.join(scriptDir, 'translate-layout.py') };
+}
+
+const managedMtran = require('./managed-mtran');
+const { fastestTranslation } = require('./translation');
+const readingTranslations = new Map();
+function mtranRuntime(root) {
+  return { root, executable: path.join(app.isPackaged ? process.resourcesPath
+    : path.resolve(__dirname, '..', 'build', 'translation-payload'), 'mtran', 'mtranserver.exe') };
+}
+
+let readingWarmup;
+ipcMain.on('warm-reading-translation', () => {
+  if (!app.isPackaged || readingWarmup) return;
+  readingWarmup = managedMtran.warm(mtranRuntime(translationRuntime().root)).catch(() => {});
+});
+
+function reviewedTranslationDir() {
+  return app.isPackaged ? path.join(process.resourcesPath, 'reviewed-translations')
+    : path.resolve(__dirname, '..', '..', 'output', 'pdf');
+}
+
+ipcMain.handle('translate-reading-text', async (_e, texts) => {
+  if (!Array.isArray(texts)) return { error: '没有可翻译的段落。' };
+  const runtime = translationRuntime();
+  const options = mtranRuntime(runtime.root);
+  const missing = texts.filter((text) => !readingTranslations.has(text));
+  const argosReady = ['en-zh-1.9', 'en-zh-1.9-verified'].some((dir) =>
+    fs.existsSync(path.join(runtime.root, 'models', dir, 'ready')));
+  const result = missing.length ? await fastestTranslation(missing,
+    (signal) => managedMtran.translate(missing, options, signal),
+    () => documentTranslation.translateTexts(missing, runtime), argosReady ? 60 : 1200) : {};
+  if (result.error) return result;
+  missing.forEach((text, index) => {
+    const target = result.translations?.[index];
+    if (target) readingTranslations.set(text, target);
+  });
+  const translations = texts.map((text) => readingTranslations.get(text) || null);
+  while (readingTranslations.size > 4000) readingTranslations.delete(readingTranslations.keys().next().value);
+  return { translations, engine: result.engine };
+});
+
+ipcMain.handle('find-pdf-translation', async (_e, source) => {
+  try {
+    return await documentTranslation.findTranslation(source, { ...translationRuntime(), reviewed: reviewedTranslationDir() });
+  } catch (_) { return null; }
+});
+
+ipcMain.handle('translate-english', async (_e, texts) => {
+  const result = await require('./translation').translateEnglish(texts);
+  if (!result.unavailable) return result;
+  try { return await documentTranslation.translateTexts(texts, translationRuntime()); }
+  catch (error) { return { error: error.message }; }
+});
+ipcMain.handle('translate-pdf-document', async (event, request) => {
+  const source = typeof request === 'string' ? request : request?.path;
+  const reviewed = reviewedTranslationDir();
+  try {
+    const translated = await documentTranslation.openOrTranslate(source, {
+      ...translationRuntime(),
+      reviewed,
+      page: request?.page,
+      status: (stage, details) => {
+        if (!event.sender.isDestroyed()) event.sender.send('translate-pdf-status', { source, stage, ...details });
+      },
+    });
+    if (request?.save === true) {
+      const parent = BrowserWindow.fromWebContents(event.sender);
+      const options = { defaultPath: path.join(path.dirname(source), path.parse(source).name + '（中文）.pdf'),
+        filters: [{ name: 'PDF', extensions: ['pdf'] }] };
+      const result = await (parent ? dialog.showSaveDialog(parent, options) : dialog.showSaveDialog(options));
+      if (result.canceled || !result.filePath) return { ok: true, canceled: true };
+      const sameFile = (a, b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+      const destination = await fs.promises.realpath(result.filePath).catch(() => path.resolve(result.filePath));
+      if (sameFile(destination, await fs.promises.realpath(source))) throw new Error('请选择与原 PDF 不同的保存位置。');
+      if (!sameFile(destination, await fs.promises.realpath(translated))) {
+        atomicWrite(result.filePath, await fs.promises.readFile(translated));
+      }
+      return { ok: true, path: result.filePath };
+    }
+    return { ok: true, path: translated };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+});
+
 ipcMain.handle('settings-get', () => Object.assign({}, settings.get(), {
   dataDir: currentDataDir(), dataDirIsDefault: !appSettings.dataDir,
   userData: USER_DATA, settingsFile: settings.filePath(),
@@ -4513,6 +4608,8 @@ app.whenReady().then(() => {
           console.log('[probe-shot] written ' + process.env.PDFREADER_PROBE_SHOT);
         } catch (e) { console.error('[probe-shot] fail ' + ((e && e.message) || e)); }
       }
+      managedMtran.stop();
+      documentTranslation.stopTranslation();
       app.exit(0);
     });
     return; // 探针模式不处理命令行文件
@@ -4582,4 +4679,6 @@ app.on('window-all-closed', () => {
 app.on('will-quit', () => {
   try { search.stop(); } catch (_) {}
   documentLoader.stop();
+  documentTranslation.stopTranslation();
+  managedMtran.stop();
 });

@@ -1,6 +1,6 @@
 # 架构与数据约定
 
-本文描述当前源码。应用版本为 2.0.0，库格式为 v8；二者独立演进。版本变化见 [CHANGELOG](../CHANGELOG.md)，使用说明见 [README](../README.md)。
+本文描述当前源码。应用版本为 2.1.0，库格式为 v8；二者独立演进。版本变化见 [CHANGELOG](../CHANGELOG.md)，使用说明见 [README](../README.md)。
 
 ## 进程与模块
 
@@ -15,11 +15,12 @@ Trove 使用 Electron 45、PDF.js 6 和原生 JavaScript。文献库、批注和
 | 导入识别与附件定位 | `doiscan.js`（首页文本抽 DOI / arXiv 纯逻辑）、`fingerprint.js`（文件指纹、目录遍历与匹配纯逻辑）、`refattach.js`（EndNote `internal-pdf://` → 真实路径的候选与探测） |
 | 写作输出 | `review.js`（批注 → 综述草稿，分组 / 编号 / 截断纯逻辑） |
 | 阅读增强（v36） | `reflow.js`（按坐标把行拼成段落、去断词、切栏的纯逻辑）、`portal.js`（参考文献条目 → 库里哪一条 + 起始页，纯逻辑）、`similar.js`（词袋 tf-idf 与余弦，纯逻辑） |
+| 本机翻译 | `translation.js`（本机翻译请求、结果校验与术语一致性）、`managed-mtran.js`（内置 MTranServer 的启动 / 就绪 / 停止）、`document-translation.js`（整文档翻译、保留版式导出与按内容缓存）、`translation-alignment.js`（同版式译稿对齐文件校验）、`translate-layout.py`（保留版式排版脚本） |
 | 标注导出字体 | `pdftext.js`（探测系统 CJK 字体、fontkit 子集嵌入、字形覆盖与度量） |
 | 参考文献表导入 | `refimport.js`（切条 / 字段抽取 / 置信度 / 查重的纯逻辑） |
 | 智能跳转与统计 | `smartjump.js`（引用标记/条目匹配纯逻辑）、`libstats.js`（库统计纯逻辑）、`feedparse.js`（RSS/Atom 解析纯逻辑）、`readingstats.js`（阅读时长纯逻辑） |
 | preload | `preload.js` 经 contextBridge 暴露 `window.pdfBridge` |
-| 阅读界面 | `renderer/renderer.js` 管 PDF/富文档、标签、页码、搜索、缩放、视图旋转、分屏参考视图、双页对开、智能跳转、朗读、会话与导出；`renderer/math.js`（TroveMath）负责笔记公式 KaTeX 增强 |
+| 阅读界面 | `renderer/renderer.js` 管 PDF/富文档、标签、页码、搜索、缩放、视图旋转、分屏参考视图、双页对开、智能跳转、翻译对照、朗读、会话与导出；`renderer/math.js`（TroveMath）负责笔记公式 KaTeX 增强 |
 | 文献库界面 | `renderer/library-ui.js` 管列表、详情、批量操作、设置及独立笔记编辑器 |
 | 使用指南 | `renderer/help.js` 管目录 / 正文 / 搜索 / 「在界面定位」/ 直达功能；`help-content.js` 是纯数据（UMD，Node 里也能 require），`scripts/check-help.js` 拿它和 `index.html` 对账 |
 | 标注与图片 | `annotations.js`、`native-annos.js`、`selection.js`、`pdfimages.js`、`lightbox.js` |
@@ -119,6 +120,8 @@ JSON 备份保持 format 1 兼容性，包含库、设置、标注、回顾进�
 导航历史挂在标签对象，显式跳转入栈，普通翻阅不逐页记栈；后退时可补记滚动漂移位置，最多 60 条。
 
 分屏参考视图独立渲染到只读 canvas，不挂标注层和文本层，因此不参与标注、选区与事件。它默认与主视图共用同一个 `PDFDocumentProxy`（看同一份文档的另一页），也可以挂另一篇文献：此时用独立的 `PDFDocumentProxy`（`state.refDoc`），有自己的页数与自然旋转，不参与标注、文本层与搜索；跨文档时「跟随」禁用（两篇的页码不对应）。对照路径按标签保存（`tab.refPath`）并随会话恢复；关掉分屏只释放对照文档、保留路径，下次打开自动重载。分屏偏好存设置，参考页与对照路径存标签与会话。参考视图的渲染始终走 `refTotal()` 取页数（有对照文档用它的，否则用主文档的），避免两套页数混用。切回标签时对照文档还没加载，`refTotal()` 会暂时拿到主文档页数——此时不能拿它夹取会话里记的对照页（5 页的对照文献会被夹成主文档的 3 页），先按记录值保留，`loadRefDoc` 加载完再用真实页数夹一次。对照文档的销毁是异步的：`await` 之后必须再校验一次 `refLoadSeq`，否则用户在等待期间点了「用当前文档的另一页」，已取消的加载会把文档重新挂回去。选择器的候选每次打开都重新向主进程要（库可能刚导入 / 改名 / 删除），不做跨次缓存。
+
+翻译链路全部经 preload/IPC 到主进程：划词与重排页内翻译按段批量调用 `translate-english` / `translate-reading-text`，整文档对照与导出调用 `translate-pdf-document`，状态经 `translate-pdf-status` 回推渲染层。阅读译文在渲染进程按标签缓存，主进程按文本缓存上限 4000 条，避免重复翻译。内置 MTranServer 的 `mtranserver.exe` 与模型随包放在 `resources/mtran/`，打包前由 `npm run predist`（`stage-mtran.js`）下载并校验；`translate-layout.py` 需解包到 `app.asar.unpacked/src`，由 uv 管理的 Python 环境执行保留版式排版。整文档译文按原 PDF 内容哈希缓存在 userData 的 `translation/` 下，导出时才准备排版组件。同版式译稿的 `.pdf.alignment.json` 同时带原文与译稿的 SHA-256，任一不匹配就当无对齐数据，避免错配定位。
 
 阅读方式有三种：连续滚动（scroll，观察器管渲染）、单页翻页（page）与双页对开（spread）。page/spread 不走观察器：可见页由 `applyPageVisibility` 的 `.is-current` 标记，渲染/释放在 `scrollToPage` 里显式做；spread 显示 `spreadPair(cur)` 的搭档页（封面独占、偶左奇右、落单不补位），对开下「适应宽度」按半幅宽算。富文档无对开，按单页处理——`effectiveViewMode()` 把「用户偏好」（`App.state.viewMode`）和「当前文档的有效模式」分开：富文档的 spread 一律按 page 执行，布局 class、可见性、观察器与导航都读有效模式，切回 PDF 自动恢复对开偏好。设置白名单放行 `spread`。换页时 `freePagesExcept(targets)` 只保留当前页组（对开是两页）的位图，其余页一律释放；从连续模式切入 page/spread 也会清掉散落的位图。回收范围包括**正在渲染**的页（`activeRenders`）：快速跳页时上一组的任务还没结束，`rendered` 仍是 false，但画布已经分配。`renderPageNum` 的回写要同时校验任务身份（`el._task === task`）与文档代际，过期任务不得把离屏页重新标成已渲染，否则会留下没有位图的「已渲染」页。
 

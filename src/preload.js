@@ -142,6 +142,12 @@ contextBridge.exposeInMainWorld('pdfBridge', {
   appInfo: () => ipcRenderer.invoke('app-info'),
   // 应用设置（v11）
   getSettings: () => ipcRenderer.invoke('settings-get'),
+  translateEnglish: (texts) => ipcRenderer.invoke('translate-english', texts),
+  translateReadingText: (texts) => ipcRenderer.invoke('translate-reading-text', texts),
+  warmReadingTranslation: () => ipcRenderer.send('warm-reading-translation'),
+  findPdfTranslation: (path) => ipcRenderer.invoke('find-pdf-translation', path),
+  translatePdfDocument: (request) => ipcRenderer.invoke('translate-pdf-document', request),
+  onPdfTranslationStatus: (cb) => ipcRenderer.on('translate-pdf-status', (_e, info) => cb(info)),
   setSettings: (patch) => ipcRenderer.invoke('settings-set', patch),
   // v33：阅读会话（restoreTabs）——标签清单存取 + 按路径取回文档 + 启动恢复事件
   saveSession: (info) => ipcRenderer.send('session-save', info),

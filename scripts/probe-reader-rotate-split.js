@@ -276,6 +276,23 @@ module.exports = `(async () => {
     push('连续缩放后工具栏仍是一行', tb1 < tb0 + 5, tb0.toFixed(1) + ' -> ' + tb1.toFixed(1));
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', bubbles: true }));
 
+    // 同版式译稿连续滚动，同时复用已有选区的页面坐标。
+    App.setSplitView(true, { persist: false });
+    const loadedTranslation = await App.loadRefDoc('__SAMPLE2__', '译稿', { align: true, page: 1 });
+    const numberOfSheets = $('#ref-pages').querySelectorAll('.ref-scroll-page').length;
+    push('译稿按原页序连续显示', loadedTranslation && numberOfSheets === App.state.numPages, numberOfSheets);
+    push('译稿收起翻页按钮', getComputedStyle($('#ref-next')).display === 'none');
+    App.followRefSelection([2, [{ x: 55, y: 100, w: 70, h: 12 }]]);
+    const highlighted = await waitFor(() => {
+      const layer = $('#ref-selection');
+      return !layer.hasAttribute('hidden') && layer.parentElement.dataset.page === '2' && $('#ref-body').scrollTop > 0;
+    }, 4000);
+    push('正文选区滚动译稿到对应页并高亮', highlighted);
+    $('#ref-follow-selection').click();
+    push('关闭选区跟随后仍可连续阅读译稿', !$('#ref-pages').hidden && $('#ref-selection').hasAttribute('hidden'));
+    App.setSplitView(false, { persist: false });
+    push('关闭译稿释放连续页', !$('#ref-pages').children.length);
+
     return { checks };
   } catch (e) {
     return { checks, fatal: String((e && e.stack) || e) };

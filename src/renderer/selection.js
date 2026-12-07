@@ -154,7 +154,8 @@ window.SelectionUI = (function () {
     if (!rich && Anno.state.tool !== 'select') { hideBar(); return; }
     setTimeout(() => {
       const p = buildPending();
-      if (!p) { hideBar(); return; }
+      if (!p) { App.followRefSelection?.(null); hideBar(); return; }
+      if (!p.rich) App.followRefSelection?.(p.groups[0]);
       pending = p;
       const bar = $('sel-bar');
       if (window.GroupMenus) GroupMenus.close('sel-more');   // 每次新选区从收起状态开始
@@ -255,6 +256,28 @@ window.SelectionUI = (function () {
     });
   }
 
+  let translationRequest = 0;
+
+  async function showTranslation(source) {
+    const dialog = $('selection-translation');
+    const result = $('selection-translation-result');
+    const copy = $('selection-translation-copy');
+    const request = ++translationRequest;
+    result.textContent = '正在翻译…';
+    copy.disabled = true;
+    copy.onclick = () => App.copyPlainText(result.textContent);
+    dialog.showModal();
+    let reply;
+    try {
+      reply = await window.pdfBridge.translateEnglish([source]);
+    } catch (_) {
+      reply = { error: '翻译请求失败，请重试。' };
+    }
+    if (translationRequest !== request || !dialog.open) return;
+    result.textContent = reply.error || reply.translations[0];
+    copy.disabled = !!reply.error;
+  }
+
   function init() {
     if (inited) return;
     inited = true;
@@ -289,6 +312,12 @@ window.SelectionUI = (function () {
         return;
       }
       const action = b.dataset.sel;
+      if (action === 'translate') {
+        const source = pending.text;
+        hideBar();
+        showTranslation(source);
+        return;
+      }
       const text = action === 'copy' ? pending.text : pending.text.slice(0, 6000);
       const page = pending.page || App.state.currentPage;
       if (action === 'copy') {

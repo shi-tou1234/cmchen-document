@@ -50,7 +50,7 @@ function joinText(a, b) {
 
 // 把文本项按基线聚成行（与 smartjump 的 buildLines 同口径，但这里不关心行内字符下标，
 // 只要「行文本 + 行框」，所以实现更简单，也不依赖 items 的原始顺序）。
-function groupLines(items) {
+function groupLines(items, splitGaps) {
   const list = (items || []).filter((it) => it && String(it.str || '').trim() && isFinite(it.x) && isFinite(it.y));
   if (!list.length) return [];
   const rows = [];
@@ -74,8 +74,15 @@ function groupLines(items) {
     // 用平均字高的一半做阈值，超过就补一个空格，避免「DeepLearning」。
     let text = '';
     let prevEnd = null;
+    let left = r.x;
     for (const p of r.parts) {
       const s = String(p.str);
+      if (splitGaps && prevEnd != null && p.x - prevEnd > r.h * 2.5) {
+        if (text.trim()) out.push({ text: text.trim(), x: left, x2: prevEnd, y: r.y, h: r.h });
+        text = '';
+        prevEnd = null;
+        left = p.x;
+      }
       if (prevEnd != null && p.x - prevEnd > r.h * 0.28 && !/\s$/.test(text) && !/^\s/.test(s)) {
         if (!(isCJKChar(text.slice(-1)) || isCJKChar(s[0]))) text += ' ';
       }
@@ -84,7 +91,7 @@ function groupLines(items) {
     }
     text = text.replace(/[ \t\u00a0]+/g, ' ').trim();
     if (!text) continue;
-    out.push({ text, x: r.x, x2: r.x2, y: r.y, h: r.h });
+    out.push({ text, x: left, x2: r.x2, y: r.y, h: r.h });
   }
   out.sort((a, b) => (a.y - b.y) || (a.x - b.x));
   return out;
@@ -114,7 +121,7 @@ function detectColumns(items, width) {
 //   1) 垂直间距明显大于本栏的常规行距（> 1.45 倍中位间距）
 //   2) 本行左端明显缩进（相对本栏最常见左边界）
 //   3) 上一行以句末标点结尾、且本行首字像是新段落（大写/中文），间距也略大（> 1.2 倍）
-function buildParagraphs(lines) {
+function buildParagraphs(lines, positioned) {
   if (!lines.length) return [];
   const lefts = lines.map((l) => Math.round(l.x));
   const freq = new Map();
@@ -126,6 +133,7 @@ function buildParagraphs(lines) {
   const medGap = median(gaps) || median(lines.map((l) => l.h)) * 1.2 || 0;
 
   const paras = [];
+  const headingLimit = (median(lines.map((l) => l.h)) || 10) * 1.45;
   let cur = null;
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
@@ -135,10 +143,11 @@ function buildParagraphs(lines) {
     const bigGap = prev && medGap > 0 && gap > medGap * 1.45;
     const indented = indent > (ln.h || 10) * 0.9;
     const afterStop = prev && /[.。！？!?；;:：]$/.test(prev.text) && gap > medGap * 1.18 && Math.abs(indent) < (ln.h || 10) * 0.9;
-    const heading = ln.h >= (median(lines.map((l) => l.h)) || 10) * 1.45;
+    const heading = ln.h >= headingLimit;
     // 列表项一律另起一段：两条 bullet 行距和正文一样，只靠间距是分不开的
     const bullet = BULLET.test(ln.text);
-    const brk = !prev || bigGap || (indented && !heading) || afterStop || heading || prev.heading || bullet;
+    const differentCell = positioned && prev && (gap < ln.h * 0.5 || Math.abs(ln.x - prev.x) > ln.h * 1.75);
+    const brk = !prev || bigGap || (indented && !heading) || afterStop || heading || prev.heading || bullet || differentCell;
     if (brk) {
       if (cur) paras.push(cur);
       cur = { lines: [ln], heading, size: ln.h };
@@ -179,7 +188,7 @@ function reflowPage(items, opts) {
       const cx = it.x + (it.w || 0) / 2;
       return cx >= col.x0 && cx < col.x1;
     });
-    const lines = groupLines(inCol);
+    const lines = groupLines(inCol, o.positioned);
     for (const ln of lines) heights.push(ln.h);
   }
   const baseH = median(heights) || 10;
@@ -189,7 +198,7 @@ function reflowPage(items, opts) {
       const cx = it.x + (it.w || 0) / 2;
       return cx >= col.x0 && cx < col.x1;
     });
-    let lines = groupLines(inCol);
+    let lines = groupLines(inCol, o.positioned);
     if (!lines.length) continue;
     // 页眉页脚：只在该页顶端/底端、且是纯数字或很短的「第 x 页」时丢掉
     if (o.dropRunning !== false) {
@@ -203,7 +212,7 @@ function reflowPage(items, opts) {
       });
       if (!lines.length) continue;
     }
-    const paras = buildParagraphs(lines);
+    const paras = buildParagraphs(lines, o.positioned);
     for (const p of paras) {
       let text = '';
       for (const ln of p.lines) text = joinText(text, ln.text);
@@ -216,7 +225,9 @@ function reflowPage(items, opts) {
       if (!body) continue;
       // 目录行（「标题 …… 12」）会被当成正文，这是已知取舍：识别它要用前导点与对齐，
       // 在只有文字的场合很容易把正常句子误判成目录。
-      blocks.push({ type, text: body, size: Math.round(p.size * 10) / 10 });
+      const block = { type, text: body, size: Math.round(p.size * 10) / 10 };
+      if (o.positioned) block.lines = p.lines;
+      blocks.push(block);
     }
   }
   return blocks;

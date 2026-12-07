@@ -86,6 +86,7 @@
     <button id="btn-split" class="tbtn icon" title="分屏参考视图" aria-label="分屏参考视图" aria-pressed="false">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M12 5v14"/></svg>
     </button>
+    <button id="btn-translate-pdf" class="tbtn" title="将当前 PDF 英译中，并在右侧同步对照">翻译</button>
     <button id="btn-spread-zoom" class="tbtn icon" hidden aria-pressed="false"
       title="双页独立缩放：滚轮只放大鼠标所指的那一页" aria-label="双页独立缩放">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="7" height="12" rx="1"/><rect x="14" y="8.5" width="7.5" height="7" rx="1"/><path d="M11 12h2"/></svg>
@@ -297,13 +298,26 @@
       <label class="ref-follow" title="参考页始终跟着正文的下一页（双页对照）">
         <input id="ref-follow" type="checkbox" /> 跟随
       </label>
+      <label id="ref-follow-selection-label" class="ref-follow" title="在同版式译稿中定位原文选区" hidden>
+        <input id="ref-follow-selection" type="checkbox" /> 跟随选区
+      </label>
       <span class="grow"></span>
       <button id="ref-pick" class="ref-btn" title="选择另一篇文献作为对照（跨文档）">⇄</button>
       <button id="ref-pin" class="ref-btn" title="固定本页对照" aria-label="固定本页对照" aria-pressed="false">⌖</button>
+      <button id="ref-save-translation" class="ref-btn" title="生成并保存保留版式的中文 PDF" hidden>保存译文</button>
       <button id="ref-close" class="ref-btn" title="关闭分屏">✕</button>
     </header>
+    <div id="ref-translation-status" hidden>
+      <span id="ref-translation-label" role="status"></span>
+      <progress id="ref-translation-progress" aria-label="翻译进度"></progress>
+      <button id="ref-retry-translation" class="ref-btn" hidden>重试</button>
+    </div>
     <div id="ref-body">
-      <canvas id="ref-canvas" hidden></canvas>
+      <div id="ref-pages" hidden></div>
+      <div id="ref-sheet">
+        <canvas id="ref-canvas" hidden></canvas>
+        <svg id="ref-selection" aria-hidden="true" hidden></svg>
+      </div>
       <div id="ref-empty">打开 PDF 后在这里对照另一页</div>
     </div>
   </aside>
@@ -764,6 +778,7 @@
   <!-- 选中文字后的浮动工具条（复制仅保留原文；摘录仍附出处写入笔记） -->
   <div id="sel-bar" hidden>
     <button class="sel-btn" data-sel="copy" title="复制选中文字（仅原文，不含出处）">复制</button>
+    <button class="sel-btn" data-sel="translate" title="将选中的英文译成简体中文">翻译</button>
     <button class="sel-btn" data-sel="highlight">高亮</button>
     <button class="sel-btn" data-sel="comment">高亮 + 评论</button>
     <!-- 摘录、下划线与颜色收进「更多」：浮条不遮住下一行，六色和取色器仍一点可达 -->
@@ -1248,6 +1263,8 @@
       </div>
       <footer class="modal-foot">
         <button id="ref-picker-same" class="ld-mini" title="退回同一份文档的另一页">用当前文档的另一页</button>
+        <button id="ref-picker-translation" class="ld-btn">打开同版式译稿…</button>
+        <input id="ref-translation-file" type="file" accept=".pdf,application/pdf" hidden />
         <span class="grow"></span>
         <button id="ref-picker-close" class="ld-btn">关闭</button>
       </footer>
@@ -1374,5 +1391,17 @@
     </div>
   </div>
 
+  <dialog id="selection-translation" class="modal-card" aria-labelledby="selection-translation-title">
+    <header class="modal-head">
+      <span id="selection-translation-title">选区翻译 · 英译中</span><span class="grow"></span>
+      <form method="dialog"><button class="ld-x" aria-label="关闭">✕</button></form>
+    </header>
+    <div class="modal-body">
+      <div id="selection-translation-result" role="status"></div>
+    </div>
+    <footer class="modal-foot">
+      <button class="ld-btn" id="selection-translation-copy" disabled>复制译文</button>
+    </footer>
+  </dialog>
 </body>
 </html>
