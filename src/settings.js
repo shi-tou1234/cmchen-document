@@ -14,6 +14,7 @@ const DEFAULTS = {
   theme: 'light',         // light | dark | system
   autoIndex: true,        // 启动后自动建全文索引
   restoreTabs: false,     // v33：下次启动恢复上次打开的标签页（session.json）
+  closeBehavior: 'current', // 窗口右上角 ✕ 的行为：current 只关当前标签（关完回书库） | all 关闭全部页面并退出
   hintSeen: false,        // v19：首次上手提示是否已经看过
   invertPages: false,     // v20：深色模式下把页面反色（护眼）
   viewMode: 'scroll',    // v22：scroll 连续滚动 / page 单页翻页
@@ -60,6 +61,7 @@ function sanitize(raw) {
   if (THEMES.has(src.theme)) out.theme = src.theme;
   if (typeof src.autoIndex === 'boolean') out.autoIndex = src.autoIndex;
   if (typeof src.restoreTabs === 'boolean') out.restoreTabs = src.restoreTabs;
+  if (src.closeBehavior === 'all' || src.closeBehavior === 'current') out.closeBehavior = src.closeBehavior;
   if (typeof src.hintSeen === 'boolean') out.hintSeen = src.hintSeen;
   if (typeof src.invertPages === 'boolean') out.invertPages = src.invertPages;
   if (src.viewMode === 'page' || src.viewMode === 'scroll' || src.viewMode === 'spread') out.viewMode = src.viewMode;

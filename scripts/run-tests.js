@@ -12,6 +12,7 @@ const core = [
   'test-pdf-cmap.js', 'test-pdf-ocr.js', 'test-textlayer-select.js',
   'test-reader-rotate-split.js', 'test-native-annos.js', 'test-export-highlight.js',
   'test-backup-restore.js', 'test-bridge-contract.js',
+  'test-settings.js', 'test-close-behavior.js',
 ];
 
 const all = process.argv.includes('--all');

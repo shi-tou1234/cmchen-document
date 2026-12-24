@@ -3323,6 +3323,7 @@ window.LibraryUI = (function () {
     if (el.setSort) el.setSort.value = state.settings.defaultSort || 'added';
     if (el.setAutoIndex) el.setAutoIndex.checked = state.settings.autoIndex !== false;
     if (el.setRestoreTabs) el.setRestoreTabs.checked = !!state.settings.restoreTabs;
+    if (el.setCloseBehavior) el.setCloseBehavior.value = state.settings.closeBehavior === 'all' ? 'all' : 'current';
     if (el.setSplitView) el.setSplitView.checked = !!state.settings.splitView;
     if (el.setInvertPages) el.setInvertPages.checked = !!state.settings.invertPages;
     if (el.setRecallAutolink) el.setRecallAutolink.checked = state.settings.recallAutolink !== false;
@@ -3957,6 +3958,7 @@ window.LibraryUI = (function () {
       defaultSort: el.setSort ? el.setSort.value : 'added',
       autoIndex: el.setAutoIndex ? el.setAutoIndex.checked : true,
       restoreTabs: el.setRestoreTabs ? el.setRestoreTabs.checked : false,
+      closeBehavior: el.setCloseBehavior && el.setCloseBehavior.value === 'all' ? 'all' : 'current',
       splitView: el.setSplitView ? el.setSplitView.checked : false,
       invertPages: el.setInvertPages ? el.setInvertPages.checked : false,
       recallAutolink: el.setRecallAutolink ? el.setRecallAutolink.checked : true,
@@ -5025,7 +5027,7 @@ window.LibraryUI = (function () {
       statsBtn: $('lib-stats'), statsModal: $('stats-modal'), statsBody: $('stats-body'),
       recallBtn: $('lib-recall'), recallModal: $('recall-modal'), recallBody: $('recall-body'), recallProgress: $('recall-progress'),
       settingsModal: $('settings-modal'), setTheme: $('set-theme'), setSort: $('set-sort'), setViewMode: $('set-view-mode'),
-      setAutoIndex: $('set-auto-index'), setRestoreTabs: $('set-restore-tabs'), setSplitView: $('set-split-view'), setInvertPages: $('set-invert-pages'), setRecallAutolink: $('set-recall-autolink'), setFetchEmail: $('set-fetch-email'), setFetchProxy: $('set-fetch-proxy'), setFetchOpenurl: $('set-fetch-openurl'), setDataDir: $('set-data-dir'), setStatus: $('set-status'),
+      setAutoIndex: $('set-auto-index'), setRestoreTabs: $('set-restore-tabs'), setCloseBehavior: $('set-close-behavior'), setSplitView: $('set-split-view'), setInvertPages: $('set-invert-pages'), setRecallAutolink: $('set-recall-autolink'), setFetchEmail: $('set-fetch-email'), setFetchProxy: $('set-fetch-proxy'), setFetchOpenurl: $('set-fetch-openurl'), setDataDir: $('set-data-dir'), setStatus: $('set-status'),
       setCitekey: $('set-citekey'), setCitekeyPreview: $('set-citekey-preview'),
       setNoteHScale: $('set-note-hscale'), setNoteHScaleVal: $('set-note-hscale-val'), setNoteHWeight: $('set-note-hweight'),
       advModal: $('adv-modal'), advMatch: $('adv-match'), advBar: $('lib-adv-bar'),

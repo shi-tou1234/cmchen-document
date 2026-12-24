@@ -81,7 +81,7 @@ const CONTROLS = {
   'lib-feeds': 'feeds', 'lib-recall': 'recall', 'lib-stats': 'lib-stats',
   'lib-settings': 'settings', 'settings-close': 'settings', 'set-save': 'settings',
   'set-theme': 'settings', 'set-sort': 'lib-list', 'set-view-mode': 'settings',
-  'set-auto-index': 'settings', 'set-restore-tabs': 'read-tabs', 'set-split-view': 'settings',
+  'set-auto-index': 'settings', 'set-restore-tabs': 'read-tabs', 'set-close-behavior': 'read-tabs', 'set-split-view': 'settings',
   'set-invert-pages': 'focus-mode', 'set-fetch-email': 'meta', 'set-citekey': 'citekey',
   'set-fetch-proxy': 'fetch-pdf', 'set-fetch-openurl': 'fetch-pdf',
   'set-change-dir': 'move', 'set-open-dir': 'data-loc', 'set-backup': 'backup', 'set-restore': 'backup',

@@ -4228,6 +4228,32 @@ async function handleWillClose() {
 App.handleWillClose = handleWillClose;
 if (window.pdfBridge && pdfBridge.onWillClose) pdfBridge.onWillClose(handleWillClose);
 
+// 「关闭当前页面」模式下的系统 ✕ / Alt+F4（由主进程拦下 close 后发来 app-request-close）：
+// 1. 正在阅读页面上：走 closeTab 只关当前激活标签（内部先 flush 标注）；关完最后一个标签时
+//    closeTab 会调 closeDocument() 回到书库，不退出软件。
+// 2. 当前停在书库界面、后台还有打开的标签：留在书库，不退出软件。
+// 3. 已经没有任何打开的标签：书库没有页面可关，通知主进程真正关窗退出（否则窗口会永远关不掉）。
+async function handleAppCloseRequest() {
+  if (!App.tabs.length) {
+    App._lastCloseAction = 'quit';
+    if (window.pdfBridge && pdfBridge.closeWindowNow) pdfBridge.closeWindowNow();
+    return { action: 'quit' };
+  }
+  if (window.LibraryUI && LibraryUI.isOpen && LibraryUI.isOpen()) {
+    App._lastCloseAction = 'stay-library';
+    return { action: 'stay-library' };
+  }
+  if (App.activeTabId && tabById(App.activeTabId)) {
+    await closeTab(App.activeTabId);
+    App._lastCloseAction = App.tabs.length ? 'closed-current' : 'returned-library';
+    return { action: App._lastCloseAction };
+  }
+  App._lastCloseAction = 'noop';
+  return { action: 'noop' };
+}
+App.handleAppCloseRequest = handleAppCloseRequest;
+if (window.pdfBridge && pdfBridge.onAppCloseRequest) pdfBridge.onAppCloseRequest(handleAppCloseRequest);
+
 // 切文档 / 关标签前先保存当前标注。返回 true 表示可以继续走。
 // 打开文档、切标签、关标签都调这里；是否放行只由统一保存边界决定（H01）。
 async function flushBeforeLeave(where) {

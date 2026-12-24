@@ -66,6 +66,11 @@ contextBridge.exposeInMainWorld('pdfBridge', {
     ipcRenderer.on('app-will-close', () => { try { cb(); } catch (_) {} });
   },
   closeReady: (info) => ipcRenderer.send('app-close-ready', info || {}),
+  // 「关闭当前页面」模式：系统 ✕ 被主进程拦下后转给渲染层处理标签；无标签可关时再确认关窗
+  onAppCloseRequest: (cb) => {
+    ipcRenderer.on('app-request-close', () => { try { cb(); } catch (_) {} });
+  },
+  closeWindowNow: () => ipcRenderer.send('app-close-window'),
   recall: {
     state: (limit) => ipcRenderer.invoke('recall-state', { limit }),
     add: (ids) => ipcRenderer.invoke('recall-add', { ids }),

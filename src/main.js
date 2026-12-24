@@ -457,6 +457,13 @@ function createWindow(opts = {}) {
     // 不拦这一下，用户改完标注立刻点 ✕ 就会丢掉最后那批改动（R-v1.6d-02）。
     if (closeAllowed || !win.webContents) return;
     e.preventDefault();
+    // 「关闭当前页面」模式：系统 ✕ / Alt+F4 只关当前标签，保留窗口与其余标签。
+    // 具体关哪个、关完是否退回书库由渲染层按界面现状决定；确实没有页面可关时
+    // 渲染层会回发 app-close-window 真正关窗。
+    if (settings.get().closeBehavior === 'current') {
+      try { win.webContents.send('app-request-close'); } catch (_) {}
+      return;
+    }
     if (closing) return;
     closing = true;
     requestRendererFlush();
@@ -4670,6 +4677,13 @@ function requestRendererFlush() {
   try { win.webContents.send('app-will-close'); }
   catch (_) { finish(true); }
 }
+
+// 「关闭当前页面」模式下，渲染层确认没有任何打开的标签（在书库再点 ✕）时放行关窗退出。
+ipcMain.on('app-close-window', () => {
+  closeAllowed = true;
+  closing = false;
+  try { if (win && !win.isDestroyed()) win.close(); } catch (_) {}
+});
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();

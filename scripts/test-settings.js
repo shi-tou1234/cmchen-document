@@ -28,7 +28,14 @@ ok('默认主题 light', s.theme === 'light', s.theme);
 ok('默认自动索引开启', s.autoIndex === true);
 ok('默认 dataDir 为空', s.dataDir === '');
 ok('默认不恢复标签', s.restoreTabs === false);
+ok('默认关闭行为为关闭当前页面', s.closeBehavior === 'current', s.closeBehavior);
 ok('读默认值不落盘', !fs.existsSync(file));
+ok('关闭全部页面设置可持久化', settings.set({ closeBehavior: 'all' }).ok === true);
+settings.resetCache();
+ok('重载后关闭行为仍是 all', settings.get().closeBehavior === 'all');
+settings.set({ closeBehavior: 'close-window' });
+ok('非法关闭行为回落默认 current', settings.get().closeBehavior === 'current', settings.get().closeBehavior);
+settings.set({ closeBehavior: 'current' });
 
 // 写入 + 持久化
 const w = settings.set({ theme: 'dark', defaultSort: 'title' });
