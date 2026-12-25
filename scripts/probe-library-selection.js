@@ -1,0 +1,93 @@
+'use strict';
+module.exports = `(async () => {
+  const checks = [];
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const box = () => document.querySelector('[data-select-key]');
+  for (let i = 0; i < 100 && !box(); i++) await wait(50);
+  await wait(400);
+  const first = box();
+  const times = [];
+  for (let i = 0; i < 31; i++) {
+    const cb = box();
+    const start = performance.now();
+    cb.click();
+    void document.body.offsetHeight;
+    times.push(performance.now() - start);
+  }
+  times.sort((a,b) => a-b);
+  checks.push(['toggle median ms ' + times[15].toFixed(2), true]);
+  checks.push(['stable row', first === box()]);
+  const id = name => document.getElementById(name);
+  const grid = id('lib-grid');
+  const layout = mode => document.querySelector('.lib-layout [data-layout=' + mode + ']');
+  const listHeight = first.closest('.lib-card').offsetHeight;
+  checks.push(['list by default', layout('list').getAttribute('aria-pressed') === 'true' && document.querySelector('.lib-columns').hidden]);
+  layout('table').click();
+  checks.push(['compact table', !document.querySelector('.lib-columns').hidden && box().closest('.lib-card').offsetHeight < listHeight && box().checked]);
+  layout('list').click();
+  checks.push(['selection survives layout', box().checked && grid.scrollWidth <= grid.clientWidth]);
+  const more = document.querySelector('[data-menu=bulk-options] button');
+  more.click();
+  checks.push(['bulk menu opens', id('lib-bulk-rename').getClientRects().length > 0]);
+  more.click();
+  const press = (key, ctrlKey = false) => document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key, ctrlKey }));
+  document.querySelectorAll('[data-select-key]')[1].click();
+  checks.push(['two selected', id('lib-bulk-count').textContent.includes('2') && !id('lib-bulk-trash').hidden]);
+  press('Delete');
+  await wait(450);
+  checks.push(['trash two', id('lib-count').textContent.includes('298')]);
+  press('z', true);
+  await wait(450);
+  checks.push(['undo trash', id('lib-count').textContent.includes('300')]);
+  press('a', true);
+  checks.push(['select all', id('lib-select-all').checked && id('lib-bulk-count').textContent.includes('300')]);
+  const search = id('lib-search');
+  search.value = 'Paper 299';
+  search.dispatchEvent(new Event('input'));
+  await wait(450);
+  checks.push(['filter excludes hidden selections', id('lib-bulk-count').textContent === '已选 1 项']);
+  id('lib-bulk-clear').click();
+  search.value = '';
+  search.dispatchEvent(new Event('input'));
+  await wait(450);
+  const clickRow = (i, options) => document.querySelectorAll('.lib-card')[i].dispatchEvent(
+    new MouseEvent('click', { bubbles: true, ...options }));
+  clickRow(0);
+  clickRow(2, { ctrlKey: true });
+  checks.push(['Ctrl includes first row', id('lib-bulk-count').textContent === '已选 2 项']);
+  clickRow(5, { shiftKey: true });
+  checks.push(['Shift range', id('lib-bulk-count').textContent === '已选 4 项']);
+  id('lib-bulk-clear').click();
+  id('lib-settings').click();
+  await wait(150);
+  const size = id('set-ui-font');
+  size.value = '18';
+  size.dispatchEvent(new Event('change'));
+  const lib = id('library');
+  lib.style.width = '640px';
+  for (const name of ['lib-output', 'lib-filter', 'lib-add', 'lib-more']) {
+    const btn = id(name + '-btn');
+    btn.click();
+    const bounds = id(name + '-pop').getBoundingClientRect();
+    const main = id('lib-main').getBoundingClientRect();
+    checks.push(['menu fits ' + name, bounds.width > 0 && bounds.left >= main.left && bounds.right <= main.right]);
+    btn.click();
+  }
+  lib.style.width = '';
+  checks.push(['large font', getComputedStyle(size).fontSize === '18px']);
+  for (const tab of document.querySelectorAll('[data-set-pane]')) {
+    tab.click();
+    const pane = document.querySelector('.settings-content');
+    checks.push(['fits ' + tab.dataset.setPane, pane.scrollWidth <= pane.clientWidth]);
+  }
+  document.querySelector('[data-set-pane=read]').click();
+  id('set-save').click();
+  await wait(350);
+  checks.push(['saved size', (await pdfBridge.getSettings()).uiFontSize === 18]);
+  size.value = '16';
+  size.dispatchEvent(new Event('change'));
+  id('set-close').click();
+  checks.push(['cancel preview', getComputedStyle(id('lib-search')).fontSize === '18px']);
+  id('lib-settings').click();
+  return { checks };
+})()`;

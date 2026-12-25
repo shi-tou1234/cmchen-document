@@ -79,6 +79,10 @@ const PROBE = `(async () => {
   const scribble = [];
   for (let i = 0; i < 30; i++) scribble.push({ x: 40 + i * 4, y: 100 + Math.sin(i * 0.9) * 25 });
   const J = (pts, amp) => pts.map((q, i) => ({ x: q.x + Math.sin(i * 2.7) * amp, y: q.y + Math.cos(i * 3.1) * amp }));
+  const oval = S(circle.map(p => ({ x: p.x, y: p.y / 2 })));
+  push('椭圆保留长宽比', oval.tool === 'ellipse' && oval.b.x - oval.a.x === 2 * (oval.b.y - oval.a.y));
+  push('折返笔迹不拉直', S(line.concat(line.slice().reverse())).tool === 'pen');
+  push('菱形保留原笔迹', S(rect.map(p => ({ x: p.x - p.y, y: p.x + p.y }))).tool === 'pen');
   push('画得圆 → 圆', S(circle).tool === 'ellipse');
   push('四个角 → 矩形', S(rect).tool === 'rect');
   push('三个角 → 三角形', S(tri).tool === 'triangle');
@@ -121,6 +125,17 @@ const PROBE = `(async () => {
     'n=' + arr().length + ' tools=' + arr().map((s) => s.tool).join(','));
   Anno.undo(); await sleep(80);
   push('撤销把直线整条放回来', arr().length === 1 && arr()[0].tool === 'line');
+  $('#btn-redo').click();
+  push('按钮重做局部擦除', arr().length === 2 && $('#btn-redo').disabled);
+  key('z', {ctrlKey: true});
+  key('y', {ctrlKey: true});
+  push('Ctrl+Y 恢复擦除', arr().length === 2);
+  Anno.undo();
+  Anno.clearPage();
+  push('新操作清除重做记录', $('#btn-redo').disabled);
+  Anno.undo();
+  key('Z', {ctrlKey: true, shiftKey: true});
+  push('Ctrl+Shift+Z 重做清空', arr().length === 0);
 
   resetPage();
   Anno.addShape(1, { tool: 'rect', color: '#e53935', width: 3, a: toUnit(cx - 80, cy - 50), b: toUnit(cx + 80, cy + 50) });
@@ -139,6 +154,23 @@ const PROBE = `(async () => {
   push('按住 Alt 点一下整条删', arr().length === 0, 'n=' + arr().length);
   Anno.undo(); await sleep(80);
   push('整条删也能撤销', arr().length === 1 && arr()[0].tool === 'ellipse');
+  Anno.setTool('select');
+
+  Anno.updateShape(1, 0, { comment: 'test' });
+  Anno.removeShape(1, 0);
+  Anno.undo(); Anno.undo();
+  push('撤销删除和评论', arr().length === 1 && !arr()[0].comment);
+  Anno.redo();
+  push('恢复评论', arr()[0].comment === 'test');
+  Anno.redo();
+  push('恢复删除', arr().length === 0);
+  Anno.setTool('smart');
+  for (const altKey of [false, true]) {
+    for (const [type, dx] of [['pointerdown', -80], ['pointermove', 0], ['pointermove', 80], ['pointerup', 80]]) {
+      svg.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 22, altKey, clientX: cx + dx, clientY: cy }));
+    }
+  }
+  push('Alt 起笔保留原样', arr()[0]?.tool === 'line' && arr()[1]?.tool === 'pen');
   Anno.setTool('select');
 
   // ---------- D 导入文献库 ----------

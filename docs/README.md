@@ -5,7 +5,6 @@
 | 功能与使用方法 | [README](../README.md) |
 | 模块、存储与异步约定 | [architecture.md](architecture.md) |
 | 环境、测试、打包与维护 | [development.md](development.md) |
-| 功能差距与规划依据 | [竞品调研](竞品调研-2026-10-26.md) |
 | 版本变化 | [CHANGELOG](../CHANGELOG.md) |
 
 截图保存在 `images/`，由使用说明引用。

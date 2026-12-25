@@ -63,7 +63,7 @@
     </button>
     <span class="sep"></span>
 
-    <input id="search-box" type="search" placeholder="搜索全文，回车" title="文档内全文搜索 (Enter)" aria-label="文档内全文搜索" />
+    <input id="search-box" type="search" placeholder="搜索" title="文档内全文搜索 (Enter)" aria-label="文档内全文搜索" />
     <span class="sep"></span>
 
     <!-- 页面排列：三种方式直接常驻主栏，不再有下拉菜单 —— 点一下就切，选中态常亮。
@@ -220,7 +220,7 @@
       <button class="stamp-pick" data-stamp="done">✓</button>
       <button class="stamp-pick" data-stamp="todo">待办</button>
     </span>
-    <span id="smart-hint" class="smart-hint" hidden>随手画：接近圆 / 方 / 三角 / 直线，抬手自动变标准图形</span>
+    <span id="smart-hint" class="smart-hint" hidden>按住 Alt 起笔保留手绘</span>
     <!-- 绘制参数：只在选中绘制工具时出现（浏览 / 选择状态不占用这一排）。
          六色与分工具记忆都保留，只是不在用不着的时候摆出来。 -->
     <span id="note-params" class="note-params" hidden>
@@ -240,6 +240,9 @@
     <button id="btn-undo" class="tbtn" title="撤销 (Ctrl+Z)" aria-label="撤销">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7L4 11l4 4"/><path d="M4 11h11a4 4 0 0 1 0 8h-3"/></svg>
     </button>
+    <button id="btn-redo" class="tbtn" title="重做 (Ctrl+Y / Ctrl+Shift+Z)" aria-label="重做">
+      <svg style="transform:scaleX(-1)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7L4 11l4 4"/><path d="M4 11h11a4 4 0 0 1 0 8h-3"/></svg>
+    </button>
     <button id="btn-clear-page" class="tbtn" title="清除本页标注" aria-label="清除本页标注">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14"/><path d="M9 7V5h6v2"/><path d="M6.5 7l1 12h9l1-12"/></svg>
     </button>
@@ -250,8 +253,8 @@
 
   <!-- 首次上手提示（只出现一次，记在本地） -->
   <div id="hint-bar" hidden>
-    <span>把文档拖进窗口就能读（PDF / Word / PPT / Excel / Markdown / EPUB…）；选中文字可复制、摘录或高亮，上面的工具栏可以画批注。资料管理在左上角「文献库」。</span>
-    <button id="hint-help" title="打开使用指南（F1）">看看怎么用</button>
+    <span>选中文字可高亮、复制或摘录</span>
+    <button id="hint-help" title="打开使用指南（F1）">使用指南</button>
     <button id="hint-x" title="知道了">知道了</button>
   </div>
 
@@ -275,14 +278,13 @@
     <!-- v27：富文档（Word / PPT / Excel / Markdown / EPUB 等）由主进程转成安全 HTML 后放这里 -->
     <div id="doc-view" hidden></div>
     <div id="empty-hint">
-      <div class="empty-main">打开或拖拽一个文档开始阅读（PDF / Word / PPT / Excel / Markdown / EPUB…）</div>
-      <div class="empty-help-row">第一次使用？<button id="empty-help-btn" class="linkbtn" type="button">三步开始</button></div>
+      <div class="empty-main">打开文档，或拖到这里</div>
+      <div class="empty-help-row"><button id="empty-help-btn" class="linkbtn" type="button">三步开始</button></div>
       <ol class="empty-steps">
         <li>点击「打开」，选择一份 PDF。</li>
         <li>选中文字，点击「高亮」标记重点。</li>
         <li>点击「存入文献库」，方便以后继续阅读。</li>
       </ol>
-      <div class="empty-more">写笔记、双页对照、导出分享，按需要再学。</div>
     </div>
   </div>
 
@@ -333,46 +335,27 @@
   </div>
 
   <!-- 文献库覆盖层（独立于阅读器；点条目经 loadPdf 钩子进入阅读） -->
-  <div id="library" hidden>
+  <div id="library" data-layout="list" hidden>
     <aside id="lib-side">
       <div class="mode-switch" role="tablist" aria-label="视图切换">
         <button type="button" id="lib-back" class="mode-tab" data-mode="read" role="tab" aria-selected="false" title="返回阅读器（Esc）">阅读</button>
         <button type="button" class="mode-tab active" data-mode="library" role="tab" aria-selected="true" title="当前视图：文献库">文献库</button>
       </div>
-      <div id="lib-search-wrap">
-        <input id="lib-search" type="search" placeholder="搜索标题 / 作者 / 全文…" />
-        <!-- 一个「筛选」入口承接两种底层能力：名字说清区别，切换时不改写已有查询 -->
-        <div class="dd-wrap" data-menu="lib-filter">
-          <button type="button" id="lib-filter-btn" class="tbtn dd-btn" data-menu-btn
-            title="筛选：常用字段 / 高级条件检索" aria-haspopup="true" aria-expanded="false">筛选 ▾</button>
-          <div id="lib-filter-pop" class="dd-pop dd-menu lib-filter-pop" data-menu-pop hidden>
-            <button id="lib-query-btn" class="dd-item" title="常用字段筛选：按字段找、排除某个词，多条件之间是「且」">常用字段筛选</button>
-            <button id="lib-adv-btn" class="dd-item" title="高级条件检索：运算符（包含 / 为空 / 大于）、全部或任一、条件组、按标注属性筛选">高级条件检索</button>
-            <div class="dd-rule"></div>
-            <div class="dd-cap">常用 = 字段 / 排除 · 高级 = 运算符 / 任一 / 空值 / 标注属性。两种查询语义都保留。</div>
-          </div>
-        </div>
-        <div id="lib-query-panel" class="qb-panel" hidden>
-          <div id="qb-notice" class="qb-notice" hidden></div>
-          <div id="qb-rows"></div>
-          <div class="qb-actions">
-            <button id="qb-add" class="ld-mini" title="再加一行条件">＋ 加条件</button>
-            <button id="qb-apply" class="ld-mini primary">应用搜索</button>
-            <button id="qb-clear" class="ld-mini">清空条件</button>
-            <button id="qb-close" class="ld-mini">关闭</button>
-          </div>
-          <div class="qb-hint">多条件之间是「且」的关系；勾「排除」表示不含这个词。含 OR / 括号的查询会原样保留，不会被改写。</div>
-        </div>
+      <div class="lib-navigation">
+        <div id="lib-collections"></div>
+        <button id="lib-new-coll" class="tbtn lib-side-btn">＋ 新建收藏集</button>
+        <button class="lib-sec-toggle" data-sec="searches" aria-expanded="false" title="保存过的搜索条件">智能收藏集<span class="chev">▸</span></button>
+        <div id="lib-searches"></div>
+        <button id="lib-save-search" class="tbtn lib-side-btn" hidden>＋ 保存当前搜索</button>
+        <button class="lib-sec-toggle" data-sec="tags" aria-expanded="false" title="按标签筛选条目">标签<span class="chev">▸</span></button>
+        <div id="lib-tags" class="lib-tags" hidden></div>
       </div>
-      <div id="lib-collections"></div>
-      <button id="lib-new-coll" class="tbtn lib-side-btn">＋ 新建收藏集</button>
-      <div class="lib-side-sep"></div>
-      <button class="lib-sec-toggle" data-sec="searches" aria-expanded="false" title="保存过的搜索条件">智能收藏集<span class="chev">▸</span></button>
-      <div id="lib-searches"></div>
-      <button id="lib-save-search" class="tbtn lib-side-btn" hidden>＋ 保存当前搜索</button>
-      <div class="lib-side-sep"></div>
-      <button class="lib-sec-toggle" data-sec="tags" aria-expanded="false" title="按标签筛选条目">标签<span class="chev">▸</span></button>
-      <div id="lib-tags" class="lib-tags" hidden></div>
+      <footer class="lib-side-foot">
+          <button id="lib-help" class="tbtn" title="使用指南：每个功能怎么用（F1）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 4 3l-1 2M12 17h.01"/></svg>帮助</button>
+          <button id="lib-settings" class="tbtn" title="设置 / 备份 / 全文索引"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z"/></svg>设置</button>
+          <button id="lib-undo" aria-label="撤销" class="tbtn" title="撤销上一步库操作（Ctrl+Z）" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l-6 6 6 6M3 11h12a6 6 0 0 1 6 6v2"/></svg></button>
+          <button id="lib-redo" aria-label="重做" class="tbtn" title="重做（Ctrl+Shift+Z / Ctrl+Y）" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l6 6-6 6M21 11H9a6 6 0 0 0-6 6v2"/></svg></button>
+      </footer>
     </aside>
     <section id="lib-main">
       <header id="lib-head">
@@ -380,10 +363,74 @@
           <span id="lib-scope-title">全部条目</span>
           <span id="lib-count" class="lib-count"></span>
         </div>
+        <div class="lib-head-actions">
+          <button id="lib-new-note" class="tbtn" title="新建一条独立笔记（不挂在某篇文献上）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5H4v16h16v-9M9 15l1-4L19 2l3 3-9 9z"/></svg>笔记</button>
+          <div class="dd-wrap" data-menu="lib-output">
+            <button id="lib-output-btn" type="button" class="tbtn dd-btn" data-menu-btn
+              title="导出：导出文献、生成参考文献表" aria-haspopup="true" aria-expanded="false">导出</button>
+            <div id="lib-output-pop" class="dd-pop dd-menu" data-menu-pop hidden>
+              <button id="lib-export-refs" class="dd-item" title="导出 BibTeX / RIS 题录">导出文献（BibTeX / RIS）</button>
+              <button id="lib-bib" class="dd-item" title="按当前筛选 / 选中条目生成参考文献表">参考文献表…</button>
+            </div>
+          </div>
+          <div class="dd-wrap" data-menu="lib-study">
+            <button id="lib-study-btn" type="button" class="tbtn dd-btn" data-menu-btn
+              title="资料与学习：RSS 订阅、间隔回顾" aria-haspopup="true" aria-expanded="false">资料</button>
+            <div id="lib-study-pop" class="dd-pop dd-menu" data-menu-pop hidden>
+              <button id="lib-feeds" class="dd-item" title="RSS 期刊订阅：添加订阅源，把新文章收进文献库">RSS 订阅</button>
+              <button id="lib-recall" class="dd-item" title="回顾：把标注按间隔重复推回来复习（忘了 / 模糊 / 记得 / 太简单）">间隔回顾</button>
+            </div>
+          </div>
+          <div class="dd-wrap" data-menu="lib-more">
+            <button id="lib-more-btn" type="button" class="tbtn dd-btn" data-menu-btn
+              title="更多库操作：查重、综述草稿、库统计" aria-haspopup="true" aria-expanded="false" aria-label="更多"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h.2M12 12h.2M20 12h.2"/></svg></button>
+            <div id="lib-more-pop" class="dd-pop dd-menu" data-menu-pop hidden>
+              <button id="lib-dup" class="dd-item" title="按 DOI / 标题+年份查重">查重（重复条目）</button>
+              <button id="lib-review" class="dd-item" title="把批注汇总成按主题分组的综述草稿（Markdown，带文内引注与参考文献表）">综述草稿</button>
+              <button id="lib-stats" class="dd-item" title="库统计：类型 / 年份 / 标签分布">库统计</button>
+            </div>
+          </div>
+          <button id="lib-empty-trash" class="tbtn danger" hidden>清空回收站</button>
+          <div class="dd-wrap" data-menu="lib-add">
+            <button id="lib-add-btn" type="button" class="tbtn dd-btn accent" data-menu-btn
+              title="添加：本地文档 / 导入题录" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>添加</button>
+            <div id="lib-add-pop" class="dd-pop dd-menu" data-menu-pop hidden>
+              <button id="lib-import" class="dd-item" title="添加 PDF / Word / PPT / Excel / Markdown 等本地文件">添加本地文档…</button>
+              <button id="lib-import-refs" class="dd-item" title="导入 BibTeX / RIS 题录（不含 PDF）">导入题录（BibTeX / RIS）</button>
+              <!-- 阅读工具栏原来为这一个动作单开一组「资料 ▾」；入口挪到这里，命令面板里仍可搜到 -->
+              <button id="btn-refimport" class="dd-item" title="参考文献表批量入库：把当前打开文档末尾的参考文献解析成库条目（命令面板里叫「参考文献表批量入库」）">从当前文档解析参考文献表…</button>
+            </div>
+          </div>
+        </div>
+      </header>
         <div class="lib-head-view">
-          <label class="lib-selectall" title="全选当前列表"><input id="lib-select-all" type="checkbox" />全选</label>
-          <label class="lib-sort-wrap">排序
-            <select id="lib-sort" title="条目排序">
+          <label class="lib-selectall" title="全选当前列表"><input id="lib-select-all" type="checkbox" aria-label="全选" /><span>全选</span></label>
+          <div id="lib-search-wrap">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6"/></svg>
+            <input aria-label="搜索文献" id="lib-search" type="search" placeholder="搜索文献…" />
+            <!-- 一个「筛选」入口承接两种底层能力：名字说清区别，切换时不改写已有查询 -->
+            <div class="dd-wrap" data-menu="lib-filter">
+              <button type="button" id="lib-filter-btn" class="tbtn dd-btn" data-menu-btn
+                title="筛选：常用字段 / 高级条件检索" aria-haspopup="true" aria-expanded="false" aria-label="筛选"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z"/></svg></button>
+              <div id="lib-filter-pop" class="dd-pop dd-menu lib-filter-pop" data-menu-pop hidden>
+                <button id="lib-query-btn" class="dd-item" title="常用字段筛选：按字段找、排除某个词，多条件之间是「且」">常用字段筛选</button>
+                <button id="lib-adv-btn" class="dd-item" title="高级条件检索：运算符（包含 / 为空 / 大于）、全部或任一、条件组、按标注属性筛选">高级条件检索</button>
+              </div>
+            </div>
+            <div id="lib-query-panel" class="qb-panel" hidden>
+              <div id="qb-notice" class="qb-notice" hidden></div>
+              <div id="qb-rows"></div>
+              <div class="qb-actions">
+                <button id="qb-add" class="ld-mini" title="再加一行条件">＋ 加条件</button>
+                <button id="qb-apply" class="ld-mini primary">应用搜索</button>
+                <button id="qb-clear" class="ld-mini">清空条件</button>
+                <button id="qb-close" class="ld-mini">关闭</button>
+              </div>
+              <div class="qb-hint">同时满足所有条件。含 OR 或括号的查询保留原文。</div>
+            </div>
+          </div>
+          <label class="lib-sort-wrap" title="排序"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 12h11M4 19h6"/></svg>
+            <select id="lib-sort" aria-label="排序" title="条目排序">
               <option value="added">添加时间</option>
               <option value="modified">最近修改</option>
               <option value="title">标题</option>
@@ -394,62 +441,25 @@
               <option value="tag">标签</option>
             </select>
           </label>
+          <div class="lib-layout" role="group" aria-label="显示方式">
+            <button type="button" data-layout="list" title="舒适列表" aria-label="舒适列表"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 9h10M4 15h16M4 19h10"/></svg></button>
+            <button type="button" data-layout="table" title="紧凑表格" aria-label="紧凑表格"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM3 9h18M3 14h18M10 4v16"/></svg></button>
+          </div>
         </div>
-        <div class="lib-head-actions">
-          <button id="lib-undo" class="tbtn" title="撤销上一步库操作（Ctrl+Z）" disabled>↶</button>
-          <button id="lib-redo" class="tbtn" title="重做（Ctrl+Shift+Z / Ctrl+Y）" disabled>↷</button>
-          <!-- 主操作 5 个：添加、笔记、输出、资料、更多；小入口（帮助 / 设置）留在两端 -->
-          <div class="dd-wrap" data-menu="lib-add">
-            <button id="lib-add-btn" type="button" class="tbtn dd-btn accent" data-menu-btn
-              title="添加：本地文档 / 导入题录" aria-haspopup="true" aria-expanded="false">添加 ▾</button>
-            <div id="lib-add-pop" class="dd-pop dd-menu" data-menu-pop hidden>
-              <button id="lib-import" class="dd-item" title="添加 PDF / Word / PPT / Excel / Markdown 等本地文件">添加本地文档…</button>
-              <button id="lib-import-refs" class="dd-item" title="导入 BibTeX / RIS 题录（不含 PDF）">导入题录（BibTeX / RIS）</button>
-              <!-- 阅读工具栏原来为这一个动作单开一组「资料 ▾」；入口挪到这里，命令面板里仍可搜到 -->
-              <button id="btn-refimport" class="dd-item" title="参考文献表批量入库：把当前打开文档末尾的参考文献解析成库条目（命令面板里叫「参考文献表批量入库」）">从当前文档解析参考文献表…</button>
-            </div>
-          </div>
-          <button id="lib-new-note" class="tbtn" title="新建一条独立笔记（不挂在某篇文献上）">＋ 笔记</button>
-          <div class="dd-wrap" data-menu="lib-output">
-            <button id="lib-output-btn" type="button" class="tbtn dd-btn" data-menu-btn
-              title="导出：导出文献、生成参考文献表" aria-haspopup="true" aria-expanded="false">导出 ▾</button>
-            <div id="lib-output-pop" class="dd-pop dd-menu" data-menu-pop hidden>
-              <button id="lib-export-refs" class="dd-item" title="导出 BibTeX / RIS 题录">导出文献（BibTeX / RIS）</button>
-              <button id="lib-bib" class="dd-item" title="按当前筛选 / 选中条目生成参考文献表">参考文献表…</button>
-            </div>
-          </div>
-          <div class="dd-wrap" data-menu="lib-study">
-            <button id="lib-study-btn" type="button" class="tbtn dd-btn" data-menu-btn
-              title="资料与学习：RSS 订阅、间隔回顾" aria-haspopup="true" aria-expanded="false">资料 ▾</button>
-            <div id="lib-study-pop" class="dd-pop dd-menu" data-menu-pop hidden>
-              <button id="lib-feeds" class="dd-item" title="RSS 期刊订阅：添加订阅源，把新文章收进文献库">RSS 订阅</button>
-              <button id="lib-recall" class="dd-item" title="回顾：把标注按间隔重复推回来复习（忘了 / 模糊 / 记得 / 太简单）">间隔回顾</button>
-            </div>
-          </div>
-          <div class="dd-wrap" data-menu="lib-more">
-            <button id="lib-more-btn" type="button" class="tbtn dd-btn" data-menu-btn
-              title="更多库操作：查重、综述草稿、库统计" aria-haspopup="true" aria-expanded="false">更多 ▾</button>
-            <div id="lib-more-pop" class="dd-pop dd-menu" data-menu-pop hidden>
-              <button id="lib-dup" class="dd-item" title="按 DOI / 标题+年份查重">查重（重复条目）</button>
-              <button id="lib-review" class="dd-item" title="把批注汇总成按主题分组的综述草稿（Markdown，带文内引注与参考文献表）">综述草稿</button>
-              <button id="lib-stats" class="dd-item" title="库统计：类型 / 年份 / 标签分布">库统计</button>
-            </div>
-          </div>
-          <button id="lib-empty-trash" class="tbtn danger" hidden>清空回收站</button>
-          <span class="sep"></span>
-          <button id="lib-help" class="tbtn" title="使用指南：每个功能怎么用（F1）">? 帮助</button>
-          <button id="lib-settings" class="tbtn" title="设置 / 备份 / 全文索引">⚙ 设置</button>
-        </div>
-      </header>
       <div id="lib-bulk" class="lib-bulk" hidden>
         <span id="lib-bulk-count"></span>
+        <button id="lib-bulk-trash" class="tbtn danger" title="移入回收站，保留原文件 (Delete)">删除</button>
         <button id="lib-bulk-edit" class="tbtn">批量编辑</button>
-        <button id="lib-bulk-bib" class="tbtn">参考文献表</button>
-        <button id="lib-bulk-rename" class="tbtn" title="按「作者 - 年份 - 标题」重命名选中的附件文件">重命名文件</button>
-        <button id="lib-bulk-fetch" class="tbtn" title="给选中的条目批量抓取开放获取 PDF（arXiv / Unpaywall / 直链）">抓 PDF</button>
-        <button id="lib-bulk-todo" class="tbtn" title="把选中的条目标为待读，排进左侧阅读队列">标为待读</button>
-        <button id="lib-bulk-done" class="tbtn" title="把选中的条目标为已读">标为已读</button>
-        <button id="lib-bulk-trash" class="tbtn danger">移入回收站</button>
+        <div class="dd-wrap" data-menu="bulk-options">
+          <button type="button" class="tbtn dd-btn" data-menu-btn aria-haspopup="true" aria-expanded="false">更多 ▾</button>
+          <div class="dd-pop dd-menu" data-menu-pop hidden>
+            <button id="lib-bulk-bib" class="dd-item">参考文献表</button>
+            <button id="lib-bulk-rename" class="dd-item" title="按「作者 - 年份 - 标题」重命名选中的附件文件">重命名文件</button>
+            <button id="lib-bulk-fetch" class="dd-item" title="给选中的条目批量抓取开放获取 PDF（arXiv / Unpaywall / 直链）">抓 PDF</button>
+            <button id="lib-bulk-todo" class="dd-item" title="把选中的条目标为待读，排进左侧阅读队列">标为待读</button>
+            <button id="lib-bulk-done" class="dd-item" title="把选中的条目标为已读">标为已读</button>
+          </div>
+        </div>
         <span id="lib-anno-tools" hidden>
           <input id="lib-anno-tag-input" type="text" placeholder="给选中的标注加标签" />
           <button id="lib-anno-tag-add" class="tbtn">加标签</button>
@@ -472,7 +482,7 @@
       </div>
       <div id="lib-ft" class="lib-ft" hidden></div>
       <div id="lib-grid"></div>
-      <div id="lib-empty" hidden>还没有条目。点右上角「添加文档」，或把 PDF / Word / PPT / Excel / Markdown 等文件直接拖进来。</div>
+      <div id="lib-empty" hidden>拖入文档，或点击「添加文档」</div>
     </section>
 
     <!-- 右侧条目详情：对齐 Zotero 的 Info 面板，元数据/标签/收藏集/附件都从这里改 -->
@@ -490,7 +500,7 @@
         </div>
         <div class="ld-pane" data-pane="info">
         <label class="ld-row"><span class="ld-lbl">类型</span><select id="ld-type"></select></label>
-        <label class="ld-row"><span class="ld-lbl">标题</span><input id="ld-title" type="text" placeholder="条目标题" /></label>
+        <label class="ld-row"><span class="ld-lbl">标题</span><textarea id="ld-title" rows="1" placeholder="条目标题"></textarea></label>
         <div class="ld-row ld-creators-row">
           <span class="ld-lbl">作者</span>
           <div id="ld-creators" class="ld-creators"></div>
@@ -539,7 +549,7 @@
         </div>
 
         <div class="ld-sec">
-          <div class="ld-sec-title">收藏集 <span class="ld-hint">可同时属于多个</span></div>
+          <div class="ld-sec-title">收藏集</div>
           <div id="ld-colls" class="ld-colls"></div>
         </div>
 
@@ -562,7 +572,7 @@
         </div>
 
         <div class="ld-sec" data-ld-sec="notes">
-          <div class="ld-sec-title">阅读笔记 <span class="ld-hint">一条文献可以写多条</span></div>
+          <div class="ld-sec-title">阅读笔记</div>
           <div id="ld-notes" class="ld-notes"></div>
           <button id="ld-note-add" class="ld-mini">＋ 新建一条笔记</button>
         </div>
@@ -570,7 +580,7 @@
         </div>
         <div class="ld-pane" data-pane="cite" hidden>
         <div class="ld-sec" data-ld-sec="cite">
-          <div class="ld-sec-title">引用 <span class="ld-hint">一键复制到剪贴板</span></div>
+          <div class="ld-sec-title">引用</div>
           <div class="ld-inline">
             <select id="ld-cite-style" title="引用样式">
               <option value="gbt7714">GB/T 7714-2015</option>
@@ -605,7 +615,7 @@
         </div>
 
         <div class="ld-sec" data-ld-sec="relations">
-          <div class="ld-sec-title">相关条目 <span class="ld-hint">双向关联，可从任意一端解除</span></div>
+          <div class="ld-sec-title">相关条目</div>
           <div id="ld-relations" class="ld-relations"></div>
           <div class="ld-inline">
             <select id="ld-rel-select" title="选择要关联的条目"><option value="">选择条目…</option></select>
@@ -853,13 +863,21 @@
         <button id="settings-close" class="ld-x" title="关闭">✕</button>
       </header>
       <div class="modal-body">
-        <div id="set-tabs" class="ld-tabs" role="tablist" aria-label="设置分类">
-          <button type="button" class="ld-tab active" data-set-pane="read" role="tab" aria-selected="true" title="主题、阅读方式、笔记外观">阅读与外观</button>
-          <button type="button" class="ld-tab" data-set-pane="citation" role="tab" aria-selected="false" title="引用键模板">文献与引用</button>
-          <button type="button" class="ld-tab" data-set-pane="data" role="tab" aria-selected="false" title="存储位置、备份恢复、全文索引">数据与备份</button>
-          <button type="button" class="ld-tab" data-set-pane="advanced" role="tab" aria-selected="false" title="代理、OpenURL、调试">高级</button>
+        <div id="set-tabs" class="ld-tabs" role="tablist" aria-orientation="vertical" aria-label="设置分类">
+          <button type="button" class="ld-tab active" data-set-pane="read" role="tab" aria-selected="true" title="主题、阅读方式、笔记外观"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h7l2 2 2-2h7v14h-7l-2 2-2-2H3z M12 7v14"/></svg>阅读与外观</button>
+          <button type="button" class="ld-tab" data-set-pane="citation" role="tab" aria-selected="false" title="引用键模板"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14v17l-7-5-7 5z"/></svg>文献与引用</button>
+          <button type="button" class="ld-tab" data-set-pane="data" role="tab" aria-selected="false" title="存储位置、备份恢复、全文索引"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h16v5H4z M5 9v11h14V9 M10 13h4"/></svg>数据与备份</button>
+          <button type="button" class="ld-tab" data-set-pane="advanced" role="tab" aria-selected="false" title="代理、OpenURL、调试"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z"/></svg>高级</button>
         </div>
+        <div class="settings-content">
         <div data-pane="read" class="set-grid2">
+          <label class="ld-row"><span class="ld-lbl">界面字号</span>
+            <select id="set-ui-font">
+              <option value="14">标准 · 14</option>
+              <option value="16">大 · 16</option>
+              <option value="18">特大 · 18</option>
+            </select>
+          </label>
           <label class="ld-row"><span class="ld-lbl">主题</span>
             <select id="set-theme">
               <option value="light">浅色</option>
@@ -884,28 +902,28 @@
           </label>
         </div>
         <label data-pane="data" class="set-check"><input id="set-auto-index" type="checkbox" /> 启动时自动建立全文索引</label>
-        <label data-pane="read" class="set-check"><input id="set-restore-tabs" type="checkbox" /> 下次启动恢复上次打开的标签页</label>
-        <label data-pane="read" class="ld-row"><span class="ld-lbl">窗口右上角 ✕ 按钮</span>
-          <select id="set-close-behavior" title="窗口右上角 ✕ 按钮">
-            <option value="current">关闭当前页面（保留其余标签）</option>
+        <label data-pane="read" class="set-check"><input id="set-restore-tabs" type="checkbox" /> 启动时恢复标签页</label>
+        <label data-pane="read" class="ld-row"><span class="ld-lbl">点击窗口关闭按钮</span>
+          <select id="set-close-behavior" title="点击窗口关闭按钮">
+            <option value="current">仅关闭当前标签页</option>
             <option value="all">关闭全部页面</option>
           </select>
         </label>
-        <label data-pane="read" class="set-check"><input id="set-split-view" type="checkbox" /> 打开 PDF 时默认显示分屏参考视图</label>
-        <label data-pane="read" class="set-check"><input id="set-invert-pages" type="checkbox" /> 深色模式下把页面反色（夜读护眼）</label>
-        <label data-pane="read" class="set-check"><input id="set-recall-autolink" type="checkbox" /> 笔记正文里出现回顾卡片标题时自动变成链接</label>
+        <label data-pane="read" class="set-check"><input id="set-split-view" type="checkbox" /> 打开 PDF 时分屏</label>
+        <label data-pane="read" class="set-check"><input id="set-invert-pages" type="checkbox" /> 深色模式下反转页面颜色</label>
+        <label data-pane="read" class="set-check"><input id="set-recall-autolink" type="checkbox" /> 自动链接笔记中的回顾卡片</label>
         <label data-pane="advanced" class="ld-row"><span class="ld-lbl">抓取联系邮箱</span>
-          <input id="set-fetch-email" type="text" placeholder="可选；填了才能用 Unpaywall 找开放获取全文" />
+          <input id="set-fetch-email" type="text" placeholder="用于 Unpaywall 全文检索" />
         </label>
         <label data-pane="advanced" class="ld-row"><span class="ld-lbl">机构代理</span>
-          <input id="set-fetch-proxy" type="text" placeholder="可选；如 https://proxy.univ.edu/login?url= 或 doi-org.proxy.univ.edu" />
+          <input id="set-fetch-proxy" type="text" placeholder="代理地址或域名" />
         </label>
         <label data-pane="advanced" class="ld-row"><span class="ld-lbl">链接解析器</span>
-          <input id="set-fetch-openurl" type="text" placeholder="可选；SFX / Alma / 360Link 的 OpenURL 基址，如 https://resolver.univ.edu/openurl" />
+          <input id="set-fetch-openurl" type="text" placeholder="OpenURL 基址" />
         </label>
 
         <div data-pane="read" class="set-sec">
-          <div class="set-title">笔记标题样式 <span class="ld-hint">H1–H6 按倍率整体缩放，预览与导出同步</span></div>
+          <div class="set-title">笔记标题样式 <span class="ld-hint">同时应用于预览和导出</span></div>
           <label class="ld-row"><span class="ld-lbl">字号倍率</span>
             <input id="set-note-hscale" type="range" min="0.8" max="1.6" step="0.05" />
             <span id="set-note-hscale-val" class="ld-hint">1.00×</span>
@@ -929,11 +947,11 @@
             <button class="ld-mini" data-citekey-preset="[auth][year][firstpage]">含起始页</button>
           </div>
           <div id="set-citekey-preview" class="ld-hint"></div>
-          <div class="ld-hint">可用字段：<code>auth</code> <code>authEtAl</code> <code>authIni</code> <code>authN</code> <code>authors</code>
+          <details class="ld-hint"><summary>字段与格式</summary><code>auth</code> <code>authEtAl</code> <code>authIni</code> <code>authN</code> <code>authors</code>
             <code>year</code> <code>shortyear</code> <code>title</code> <code>shorttitle</code> <code>veryshorttitle</code>
             <code>journal</code> <code>journalabbr</code> <code>volume</code> <code>pages</code> <code>firstpage</code>
             <code>doi</code> <code>itemtype</code>；修饰符 <code>:lower</code> <code>:upper</code> <code>:capitalize</code>
-            <code>:abbr</code> <code>:数字</code>（截断）。重名自动加 <code>-2</code> 后缀；留空用默认模板。</div>
+            <code>:abbr</code> <code>:数字</code>（截断）。重名自动加 <code>-2</code> 后缀；留空用默认模板。</details>
         </div>
 
         <div data-pane="data" class="set-sec">
@@ -965,17 +983,18 @@
 
         <!-- v26：原来挂在「系统」菜单里的两项，放到设置里 -->
         <div data-pane="advanced" class="set-sec">
-          <div class="set-title">其他 <span class="ld-hint">默认打开方式与使用指南</span></div>
+          <div class="set-title">其他</div>
           <div class="set-actions">
             <button id="set-help" class="ld-mini" title="打开内置使用指南（F1）">使用指南…</button>
             <button id="set-default-pdf" class="ld-mini">设为默认 PDF 阅读器…</button>
           </div>
         </div>
-        <div id="set-status" class="set-status"></div>
+        </div>
       </div>
       <footer class="modal-foot">
+        <div id="set-status" class="set-status" role="status"></div>
         <span class="grow"></span>
-        <button id="set-save" class="ld-btn primary">保存设置</button>
+        <button id="set-save" class="ld-btn primary">保存</button>
         <button id="set-close" class="ld-btn">关闭</button>
       </footer>
     </div>

@@ -86,11 +86,6 @@ window.LibraryUI = (function () {
     state.annoMeta = s.annoMeta || {};
     state.citekeys = (window.Cite && window.Cite.citekeys) ? window.Cite.citekeys(state.items, { template: keyTemplate() }) : new Map();
     if (state.selectedKey && !state.items.some((x) => x.key === state.selectedKey)) state.selectedKey = null;
-    for (const k of [...state.selectedKeys]) {
-      if (k.startsWith(ANNO_PREFIX)) {
-        if (!state.annos.some((a) => ANNO_PREFIX + a.id === k)) state.selectedKeys.delete(k);
-      } else if (!state.items.some((x) => x.key === k && !x.deletedAt)) state.selectedKeys.delete(k);
-    }
     render();
     syncUndoButtons();
   }
@@ -315,7 +310,6 @@ window.LibraryUI = (function () {
     renderGrid();
     renderAdvBar();
     renderDetail();
-    renderBulk();
     renderFt();
     if (el.sort) el.sort.value = state.sort;
     renderSortHeads();
@@ -398,22 +392,37 @@ window.LibraryUI = (function () {
     render();
   }
 
+  const scopeIcons = {
+    all: 'M4 4v16M9 4v16M14 5l5 15M2 20h20',
+    queue: 'M6 3h12v18l-6-4-6 4z',
+    uncollected: 'M3 13l3-9h12l3 9v7H3zM3 13h5l2 3h4l2-3h5',
+    annotations: 'M4 17v4h4L21 8l-4-4zM14 7l4 4M13 21h8',
+    trash: 'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7',
+  };
+
   function renderSidebar() {
-    const active = state.items.filter((x) => !x.deletedAt).length;
-    const trash = state.items.filter((x) => !!x.deletedAt).length;
-    const uncoll = state.items.filter((x) => !x.deletedAt && !itemCollections(x).length).length;
+    let active = 0, trash = 0, uncoll = 0, queued = 0;
+    const counts = new Map();
+    for (const item of state.items) {
+      if (item.deletedAt) { trash++; continue; }
+      active++;
+      if (item.readStatus === 'todo' || item.readStatus === 'reading') queued++;
+      const ids = itemCollections(item);
+      if (!ids.length) uncoll++;
+      for (const id of ids) counts.set(id, (counts.get(id) || 0) + 1);
+    }
     // v35：多选收藏集时所有被选中的行都保持高亮
     const selIds = state.scope.type === 'colls' ? new Set(state.scope.ids)
       : (state.scope.type === 'coll' ? new Set([state.scope.id]) : new Set());
     let html = '';
     html += collRow('all', '全部条目', active, state.scope.type === 'all');
-    // 2026-10-29：阅读队列（待读 + 在读）。它不是收藏集，是「按状态筛出来的视图」，
-    // 所以计数直接来自 readStatus，不参与收藏集归属。
-    const queued = state.items.filter((x) => !x.deletedAt && (x.readStatus === 'todo' || x.readStatus === 'reading')).length;
     html += collRow('queue', '阅读队列', queued, state.scope.type === 'queue');
     html += collRow('uncollected', '未分类', uncoll, state.scope.type === 'uncollected');
+    html += collRow('annotations', '标注', state.annos.length, isAnnoScope());
+    html += collRow('trash', '回收站', trash, isTrash());
+    html += '<div class="lib-side-title">收藏集</div>';
     for (const c of state.collections) {
-      const cnt = state.items.filter((x) => !x.deletedAt && itemCollections(x).includes(c.id)).length;
+      const cnt = counts.get(c.id) || 0;
       const pad = 8 + Math.min(6, collDepth(c.id)) * 14;
       const color = c.color || '';
       const on = selIds.has(c.id);
@@ -423,14 +432,10 @@ window.LibraryUI = (function () {
         '<span class="ccolor" data-coll-color="' + esc(c.id) + '" title="设置收藏集颜色"' +
           (color ? ' style="background:' + esc(color) + '"' : '') + '></span>' +
         '<span class="cname" data-coll-rename="' + esc(c.id) + '" title="双击重命名">' + esc(c.name) + '</span>' +
-        '<span class="lc-count" style="color:#9aa0a6;font-size:11px">' + cnt + '</span>' +
+        '<span class="lc-count">' + cnt + '</span>' +
         '<span class="cdel" data-del="' + esc(c.id) + '" title="删除收藏集（不删条目/不删文件）">✕</span>' +
         '</button>';
     }
-    html += '<div class="lib-side-sep"></div>';
-    html += collRow('trash', '回收站', trash, isTrash());
-    // 标注也是库里的一类东西（汇总所有文档的批注）
-    html += collRow('annotations', '标注', state.annos.length, isAnnoScope());
     el.collections.innerHTML = html;
     // 选中某个收藏集时，“新建”落到它的子级（数据层早已支持 parentId，v10 补上入口）
     el.newColl.textContent = state.scope.type === 'coll' ? '＋ 新建子收藏集' : '＋ 新建收藏集';
@@ -466,8 +471,9 @@ window.LibraryUI = (function () {
   }
   function collRow(type, name, cnt, active) {
     return '<button class="lib-coll' + (active ? ' active' : '') + '" data-scope="' + type + '">' +
+      '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="' + scopeIcons[type] + '"/></svg>' +
       '<span class="cname">' + esc(name) + '</span>' +
-      '<span style="color:#9aa0a6;font-size:11px">' + cnt + '</span></button>';
+      '<span class="lc-count">' + cnt + '</span></button>';
   }
 
   let gridWindow = null;
@@ -555,25 +561,25 @@ window.LibraryUI = (function () {
     el.count.textContent = isAnnoScope() ? (list.length + ' 条标注') : (list.length + ' 条');
     el.empty.hidden = list.length !== 0;
     el.empty.textContent = isTrash() ? '回收站是空的。'
-      : isAnnoScope() ? (state.annos.length ? '没有符合筛选条件的标注。' : '还没有标注。在文档里选中文字做高亮 / 批注，或加一条便签，这里就会出现。')
-      : state.scope.type === 'queue' ? ((state.query.trim() || saved) ? '队列里没有匹配的条目。' : '阅读队列是空的。在详情面板把条目标为「待读」，它就会排到这里。')
+      : isAnnoScope() ? (state.annos.length ? '没有符合筛选条件的标注。' : '暂无标注')
+      : state.scope.type === 'queue' ? ((state.query.trim() || saved) ? '队列里没有匹配的条目。' : '标为「待读」的文献会出现在这里')
       : (state.query.trim() || saved) ? '没有匹配的条目。'
-      : '还没有条目。点右上角「添加文档」，或把 PDF / Word / PPT / Excel / Markdown 等文件拖进来。';
-    if (el.selectAll) {
-      const checked = list.filter((x) => !x.deletedAt && state.selectedKeys.has(x.key)).length;
-      el.selectAll.checked = list.length > 0 && checked === list.length;
-      el.selectAll.indeterminate = checked > 0 && checked < list.length;
-      el.selectAll.disabled = isTrash() || !list.length;
+      : '拖入文档，或点击「添加文档」';
+    // 批量操作只针对当前结果，筛选后不能误删隐藏的条目。
+    if (state.selectedKeys.size) {
+      const visible = new Set(list.filter(x => !x.deletedAt).map(x => x.key));
+      for (const key of state.selectedKeys) if (!visible.has(key)) state.selectedKeys.delete(key);
     }
+    renderBulk();
     // 标注视图不是条目表格，列头和搜索提示都换一套
-    if (el.columns) el.columns.hidden = isAnnoScope();
+    if (el.columns) el.columns.hidden = isAnnoScope() || el.root.dataset.layout !== 'table';
     if (el.annoFilter) {
       el.annoFilter.hidden = !isAnnoScope();
       if (isAnnoScope()) renderAnnoFilter();
     }
     // placeholder 别塞语法说明：输入框只有 190px 宽，长文案会被截断（用户看到的"文字被切断"）
     if (el.search) {
-      el.search.placeholder = isAnnoScope() ? '搜索标注文字…' : '搜索标题 / 作者 / 全文…';
+      el.search.placeholder = isAnnoScope() ? '搜索标注文字…' : '搜索文献…';
       el.search.title = '检索语法："短语" 精确匹配 · -词 排除 · OR（或）· ( ) 分组 · title:/author:/tag:/year: 等字段限定';
     }
     const keepTop = el.grid.scrollTop;
@@ -662,9 +668,7 @@ window.LibraryUI = (function () {
     const openAttr = trashed ? '' : ' data-open="' + esc(it.key) + '"';
     // 2026-10-21 用户反馈：点条目名字应该进阅读，不该弹重命名（Zotero 也是这么做的：
     // 列表里单击=选中/打开，标题编辑在右侧详情面板）。重命名入口 = 详情面板的标题字段。
-    const titleAttr = trashed
-      ? ''
-      : (isNoteItem ? ' title="单击选中，双击编辑笔记"' : ' title="单击选中，双击打开阅读"');
+    const titleAttr = ' title="' + esc(it.title || '(无标题)') + '"';
     const tagAdd = trashed ? '' : '<span class="lc-addtag" data-addtag="' + esc(it.key) + '" title="加标签">＋</span>';
     const actions = trashed
       ? '<button data-detail="' + esc(it.key) + '">详情</button>' +
@@ -945,16 +949,19 @@ window.LibraryUI = (function () {
   function renderBulk() {
     if (!el.bulk) return;
     const n = state.selectedKeys.size;
+    if (el.selectAll) {
+      el.selectAll.checked = n > 0 && n === state.visibleCount;
+      el.selectAll.indeterminate = n > 0 && n < state.visibleCount;
+      el.selectAll.disabled = isTrash() || !state.visibleCount;
+    }
     el.bulk.hidden = n === 0 || isTrash();
     if (el.bulkCount) el.bulkCount.textContent = '已选 ' + n + ' 项';
     // 标注视图用另一套批量动作（加标签 / 导出标注）
     const anno = isAnnoScope();
     if (el.bulkEdit) el.bulkEdit.hidden = anno;
-    if (el.bulkBib) el.bulkBib.hidden = anno;
     if (el.bulkTrash) el.bulkTrash.hidden = anno;
-    if (el.bulkFetch) el.bulkFetch.hidden = anno;
-    const bulkRename = $('lib-bulk-rename');
-    if (bulkRename) bulkRename.hidden = anno;
+    if ((anno || el.bulk.hidden) && el.bulk.querySelector('.dd-btn.open')) window.GroupMenus?.close('bulk-options');
+    el.bulk.querySelector('[data-menu="bulk-options"]').hidden = anno;
     if (el.annoTools) el.annoTools.hidden = !anno;
   }
 
@@ -2446,6 +2453,7 @@ window.LibraryUI = (function () {
   function applySettingsPane() {
     const body = document.querySelector('#settings-modal .modal-body');
     if (!body) return;
+    body.querySelector('.settings-content').scrollTop = 0;
     for (const node of body.querySelectorAll('[data-pane]')) node.hidden = node.dataset.pane !== settingsPane;
     for (const b of body.querySelectorAll('[data-set-pane]')) {
       const on = b.dataset.setPane === settingsPane;
@@ -2463,6 +2471,15 @@ window.LibraryUI = (function () {
       applyDetailPane();
     });
     const sb = document.querySelector('#settings-modal .modal-body');
+    $('set-ui-font').addEventListener('change', e => applyUiFont(Number(e.target.value)));
+    if (sb) sb.addEventListener('keydown', e => {
+      if (!e.target.matches('[data-set-pane]') || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+      e.preventDefault();
+      const tabs = [...sb.querySelectorAll('[data-set-pane]')];
+      const next = tabs[(tabs.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1) + tabs.length) % tabs.length];
+      next.focus();
+      next.click();
+    });
     if (sb) sb.addEventListener('click', (e) => {
       const b = e.target.closest('[data-set-pane]');
       if (!b) return;
@@ -2837,7 +2854,7 @@ window.LibraryUI = (function () {
     if (pending && !tags.includes(pending)) tags.push(pending);
     const collectionIds = Array.from(el.ld.colls.querySelectorAll('input[type="checkbox"]:checked')).map((x) => x.value);
     return {
-      itemType: val('type'), title: val('title'),
+      itemType: val('type'), title: val('title').replace(/[\r\n]+/g, ' '),
       creators: readCreators(),
       year: val('year'), publication: val('publication'),
       volume: val('volume'), issue: val('issue'), pages: val('pages'),
@@ -3024,6 +3041,15 @@ window.LibraryUI = (function () {
     return n + ' B';
   }
 
+  function applyUiFont(size) {
+    const style = document.documentElement.style;
+    const value = (size || 14) + 'px';
+    if (style.getPropertyValue('--ui-font') === value) return;
+    style.setProperty('--ui-font', value);
+    window.dispatchEvent(new Event('ui-font-change'));
+    if (gridWindow) renderGrid();
+  }
+
   async function loadSettings() {
     if (!window.pdfBridge || !window.pdfBridge.getSettings) return;
     try {
@@ -3032,7 +3058,7 @@ window.LibraryUI = (function () {
       state.settings = Object.assign({}, state.settings, s);
       if (!state.sortTouched && s.defaultSort) state.sort = s.defaultSort;
       if (el.sort) el.sort.value = state.sort;
-      applyTheme(state.settings.theme);
+      applyTheme(state.settings.theme); applyUiFont(state.settings.uiFontSize);
       if (window.App && App.applyInvert) App.applyInvert(!!state.settings.invertPages);
       applyNoteHeadingStyle();
     } catch (_) {}
@@ -3319,6 +3345,7 @@ window.LibraryUI = (function () {
   async function openSettings() {
     if (!el.settingsModal) return;
     fillBulkOptions();
+    $('set-ui-font').value = String(state.settings.uiFontSize || 14);
     if (el.setTheme) el.setTheme.value = state.settings.theme || 'light';
     if (el.setSort) el.setSort.value = state.settings.defaultSort || 'added';
     if (el.setAutoIndex) el.setAutoIndex.checked = state.settings.autoIndex !== false;
@@ -3351,7 +3378,11 @@ window.LibraryUI = (function () {
     refreshFtStatus();
   }
 
-  function closeSettings() { if (el.settingsModal) el.settingsModal.hidden = true; }
+  function closeSettings() {
+    if (!el.settingsModal || el.settingsModal.hidden) return;
+    el.settingsModal.hidden = true;
+    applyUiFont(state.settings.uiFontSize);
+  }
 
   // 库统计面板：数据全从本地 summary 现算（LibStats），不联网。Calibre 的 reading stats 思路。
   // （esc 用外面 43 行那个，不重复定义）
@@ -3954,6 +3985,7 @@ window.LibraryUI = (function () {
   async function saveSettings() {
     if (!window.pdfBridge || !window.pdfBridge.setSettings) return;
     const patch = {
+      uiFontSize: Number($('set-ui-font').value),
       theme: el.setTheme ? el.setTheme.value : 'light',
       defaultSort: el.setSort ? el.setSort.value : 'added',
       autoIndex: el.setAutoIndex ? el.setAutoIndex.checked : true,
@@ -3976,7 +4008,7 @@ window.LibraryUI = (function () {
     state.sort = state.settings.defaultSort || state.sort;
     state.sortTouched = false;
     if (el.sort) el.sort.value = state.sort;
-    applyTheme(state.settings.theme);
+    applyTheme(state.settings.theme); applyUiFont(state.settings.uiFontSize);
     if (window.App && App.applyInvert) App.applyInvert(!!state.settings.invertPages);
     applyNoteHeadingStyle();
     if (window.App && App.setViewMode) App.setViewMode(state.settings.viewMode);
@@ -4339,12 +4371,21 @@ window.LibraryUI = (function () {
   }
 
   async function bulkTrash() {
+    if (isTrash() || isAnnoScope() || el.bulkTrash.disabled) return;
     const keys = [...state.selectedKeys];
     if (!keys.length) return;
-    await L().trashItems(keys);
-    state.selectedKeys.clear();
-    await refresh();
-    window.App && window.App.toast && window.App.toast('已移入回收站（磁盘 PDF 未删除）');
+    el.bulkTrash.disabled = true;
+    try {
+      const result = await L().trashItems(keys);
+      for (const key of keys) state.selectedKeys.delete(key);
+      if (keys.includes(state.selectedKey)) state.selectedKey = null;
+      await refresh();
+      window.App?.toast?.('已移入回收站 ' + result.trashed + ' 项 · Ctrl+Z 撤销');
+    } catch (err) {
+      window.App?.toast?.('移入回收站失败：' + err.message);
+    } finally {
+      el.bulkTrash.disabled = false;
+    }
   }
 
   async function importRefs() {
@@ -4845,10 +4886,16 @@ window.LibraryUI = (function () {
   }
 
   // ---------- v27：列表交互（单击选中 / 双击打开 / 多选 / 拖拽 / 右键） ----------
+  let singleClickKey = null;
   function selectCard(key, e) {
     const mod = e && (e.ctrlKey || e.metaKey);
     const shift = e && e.shiftKey;
     if (mod) {
+      if (!state.selectedKeys.size && singleClickKey && singleClickKey === state.selectedKey
+          && singleClickKey !== key && visibleItems().some(item => item.key === singleClickKey)) {
+        state.selectedKeys.add(singleClickKey);
+      }
+      singleClickKey = null;
       if (state.selectedKeys.has(key)) state.selectedKeys.delete(key);
       else state.selectedKeys.add(key);
       state.selectedKey = key;
@@ -4860,6 +4907,7 @@ window.LibraryUI = (function () {
       const from = list.indexOf(state.selectedKey);
       const to = list.indexOf(key);
       if (from >= 0 && to >= 0) {
+        singleClickKey = null;
         state.selectedKeys.clear();
         for (let i = Math.min(from, to); i <= Math.max(from, to); i++) state.selectedKeys.add(list[i]);
         state.selectedKey = key;
@@ -4867,6 +4915,7 @@ window.LibraryUI = (function () {
         return;
       }
     }
+    singleClickKey = key;
     state.selectedKeys.clear();
     openDetail(key);
   }
@@ -5339,6 +5388,28 @@ window.LibraryUI = (function () {
         if (input) input.focus();
       });
     }
+    const layouts = [...el.root.querySelectorAll('.lib-layout button')];
+    const setLayout = mode => {
+      el.root.dataset.layout = mode;
+      for (const button of layouts) button.setAttribute('aria-pressed', String(button.dataset.layout === mode));
+    };
+    let layout = 'list';
+    try { if (localStorage.getItem('trove.library.layout') === 'table') layout = 'table'; } catch (_) {}
+    setLayout(layout);
+    for (const button of layouts) button.addEventListener('click', () => {
+      if (el.root.dataset.layout === button.dataset.layout) return;
+      const gridTop = el.grid.getBoundingClientRect().top;
+      const anchor = [...el.grid.querySelectorAll('.lib-card')].find(row => row.getBoundingClientRect().bottom > gridTop);
+      setLayout(button.dataset.layout);
+      try { localStorage.setItem('trove.library.layout', button.dataset.layout); } catch (_) {}
+      renderGrid();
+      if (anchor) {
+        const key = anchor.dataset.key;
+        gridWindow?.ensure(key);
+        el.grid.querySelector('[data-key="' + CSS.escape(key) + '"]')?.scrollIntoView({ block: 'start' });
+      }
+    });
+
     // 「返回阅读」由 modeswitch.js 统一处理（切模式时高亮块先滑过去，再收起库）
     el.sort.addEventListener('change', () => {
       state.sort = el.sort.value;
@@ -5362,9 +5433,10 @@ window.LibraryUI = (function () {
     el.emptyTrash.addEventListener('click', emptyTrash);
     if (el.selectAll) el.selectAll.addEventListener('change', () => {
       const list = visibleItems().filter((x) => !x.deletedAt);
+      singleClickKey = null;
       if (el.selectAll.checked) for (const x of list) state.selectedKeys.add(x.key);
       else for (const x of list) state.selectedKeys.delete(x.key);
-      renderGrid(); renderBulk();
+      markSelection();
     });
     if (el.saveSearch) el.saveSearch.addEventListener('click', saveCurrentSearch);
     if (el.searches) el.searches.addEventListener('click', async (e) => {
@@ -5911,7 +5983,7 @@ window.LibraryUI = (function () {
       const bulkRename = $('lib-bulk-rename');
       if (bulkRename) bulkRename.addEventListener('click', bulkRenameFiles);
       if (el.bulkFetch) el.bulkFetch.addEventListener('click', bulkFetchPdfs);
-      $('lib-bulk-clear').addEventListener('click', () => { state.selectedKeys.clear(); renderGrid(); renderBulk(); });
+      $('lib-bulk-clear').addEventListener('click', () => { state.selectedKeys.clear(); markSelection(); });
       // 标注视图的批量动作
       if (el.annoTagAdd) el.annoTagAdd.addEventListener('click', tagSelectedAnnos);
       if (el.annoExport) el.annoExport.addEventListener('click', exportAnnos);
@@ -6146,12 +6218,17 @@ window.LibraryUI = (function () {
       const card = e.target.closest('.lib-card');
       if (!card || !card.dataset.key) return;
       const key = card.dataset.key;
-      if (key.startsWith(ANNO_PREFIX)) { selectCard(key, e); return; }
+      if (key.startsWith(ANNO_PREFIX) || (!isTrash() && (e.ctrlKey || e.metaKey || e.shiftKey))) {
+        lastClickKey = null;
+        selectCard(key, e);
+        return;
+      }
       const it = state.items.find((x) => x.key === key);
       const isNoteItem = !!(it && it.itemType === 'note' && !it.attachment);
       // v9.5：笔记单击只选中（不再打开右侧详情栏），双击进全屏编辑器 —— 和「打开文件」一致
       if (isNoteItem) {
         closeDetail();          // 会清 selectedKey，所以先关再设
+        singleClickKey = key;
         state.selectedKeys.clear();
         state.selectedKey = key;
         markSelection();
@@ -6173,7 +6250,7 @@ window.LibraryUI = (function () {
 
     // 双击打开（Zotero 的列表行为：单击选中，双击进阅读）
     el.grid.addEventListener('dblclick', (e) => {
-      if (Date.now() < skipNextDbl) return;   // click 里的双击兜底已经处理过
+      if (e.ctrlKey || e.metaKey || e.shiftKey || Date.now() < skipNextDbl) return;   // click 里的双击兜底已经处理过
       if (e.target.closest('button') || e.target.closest('input') || e.target.closest('.lc-check')) return;
       const card = e.target.closest('.lib-card[data-open]');
       if (!card) return;
@@ -6210,9 +6287,11 @@ window.LibraryUI = (function () {
     el.grid.addEventListener('change', (e) => {
       const cb = e.target.closest('[data-select-key]');
       if (!cb) return;
+      singleClickKey = null;
       if (cb.checked) state.selectedKeys.add(cb.dataset.selectKey);
       else state.selectedKeys.delete(cb.dataset.selectKey);
-      renderGrid(); renderBulk();
+      cb.closest('.lib-card')?.classList.toggle('picked', cb.checked);
+      renderBulk();
     });
 
     // 详情：关闭 / 保存 / 回收站
@@ -6389,10 +6468,26 @@ window.LibraryUI = (function () {
         || (el.bulkModal && !el.bulkModal.hidden)
         || (aeModal && !aeModal.hidden);
       if (!isOpen() && !modalOpen) return;
+      if (isOpen() && !modalOpen && !nv.open && !isTrash() && !isAnnoScope()
+          && !e.defaultPrevented && !e.altKey && !e.shiftKey
+          && !document.querySelector('.modal:not([hidden]), dialog[open]')
+          && !e.target.closest?.('textarea, select, input:not([type=checkbox]), [contenteditable=true]')) {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+          e.preventDefault();
+          el.selectAll.checked = true;
+          el.selectAll.dispatchEvent(new Event('change'));
+          return;
+        }
+        if (e.key === 'Delete' && state.selectedKeys.size && !e.repeat) {
+          e.preventDefault();
+          bulkTrash();
+          return;
+        }
+      }
       // v9：撤销 / 重做（输入框里让浏览器自己处理，别抢 Ctrl+Z）
       if ((e.ctrlKey || e.metaKey) && !modalOpen && /^[zZyY]$/.test(e.key)) {
         const t = e.target;
-        if (t && t.closest && t.closest('input, textarea, select, [contenteditable="true"]')) return;
+        if (t && t.closest && t.closest('input:not([type=checkbox]), textarea, select, [contenteditable="true"]')) return;
         e.preventDefault();
         const isRedo = (e.key === 'y' || e.key === 'Y') || e.shiftKey;
         doUndo(isRedo);
@@ -6473,19 +6568,17 @@ window.LibraryUI = (function () {
     if (layerAnimTimer) { clearTimeout(layerAnimTimer); layerAnimTimer = null; }
     // 先记下当前实际透明度再取消旧动画：连续两次 hide()（点条目 + loadPdf 收尾）
     // 或淡出途中反向切换时，新动画从现状出发才不会跳一帧
-    const prevOp = parseFloat(getComputedStyle(el.root).opacity) || 1;
+    const prevOp = layerAnim ? Number(getComputedStyle(el.root).opacity) : (dir === 'leave' ? 1 : 0);
     if (layerAnim) { try { layerAnim.cancel(); } catch (_) {} layerAnim = null; }
     if (REDUCED_MOTION) { if (done) done(); return; }
     // 库已经收起来了就别再演一遍（loadPdf 末尾的 hide() 常落在淡出完成之后）
     if (dir === 'leave' && el.root.hidden) { if (done) done(); return; }
-    const dur = dir === 'leave' ? 160 : 200;
-    const frames = dir === 'leave'
-      ? [{ opacity: prevOp, transform: 'none' }, { opacity: 0, transform: 'translate3d(0, 8px, 0)' }]
-      : [{ opacity: 0, transform: 'translate3d(0, 12px, 0)' }, { opacity: 1, transform: 'none' }];
+    const dur = 140;
+    const frames = [{ opacity: prevOp }, { opacity: dir === 'leave' ? 0 : 1 }];
     try {
       layerAnim = el.root.animate(frames, {
         duration: dur,
-        easing: dir === 'leave' ? 'ease' : 'cubic-bezier(.2,.7,.3,1)',
+        easing: 'cubic-bezier(.4,0,.2,1)',
         // 必须 fill:'forwards'：播完停在最后一帧。用 'none' 的话动画一结束
         // opacity 立刻弹回 CSS 的 1——整层闪回来一瞬，等兜底定时器才真正藏起来，
         // 用户看到的就是「切过去了又抽回来，过一会儿才跳走」。
@@ -6504,7 +6597,8 @@ window.LibraryUI = (function () {
       });
     } catch (_) { layerAnim = null; }
     // 兜底收尾：时间线停了也保证到达最终状态，不会把界面留在半透明
-    layerAnimTimer = setTimeout(() => {
+    const finishLayer = () => {
+      clearTimeout(layerAnimTimer);
       layerAnimTimer = null;
       const anim = layerAnim;
       layerAnim = null;
@@ -6517,7 +6611,12 @@ window.LibraryUI = (function () {
       for (const fn of pending) { try { fn(); } catch (_) {} }
       // 收尾后松开 fill 效果：leave 时 root 已 hidden、enter 时终态就是 CSS 态，都不会闪
       if (anim) { try { anim.cancel(); } catch (_) {} }
-    }, dur + 60);
+    };
+    if (layerAnim) {
+      const active = layerAnim;
+      active.onfinish = () => { if (layerAnim === active) finishLayer(); };
+      layerAnimTimer = setTimeout(finishLayer, dur + 60);
+    } else finishLayer();
   }
 
   function show() {

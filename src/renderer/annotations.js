@@ -425,7 +425,7 @@ const Anno = window.Anno = (() => {
         color: preset.color, width: 0, size: state.textHeight || 15,
       };
       shapesOf(n).push(sh);
-      undoStack.push({ type: 'add', n, shape: sh });
+      record({ type: 'add', n, shape: sh });
       renderPage(n);
       notify();
       return;
@@ -444,7 +444,7 @@ const Anno = window.Anno = (() => {
       beginEraseGesture(n, p, !!e.altKey);
       return;
     }
-    const sh = { tool, color: state.color, width: state.width };
+    const sh = { tool: tool === 'smart' && e.altKey ? 'pen' : tool, color: state.color, width: state.width };
     // 「一笔成型」先按手绘收集点，抬手时才决定要不要换成标准图形
     if (tool === 'pen' || tool === 'highlight' || tool === 'smart') sh.pts = [p];
     else { sh.a = p; sh.b = p; }
@@ -554,7 +554,7 @@ const Anno = window.Anno = (() => {
     for (let i = 1; i < pts.length; i++) n += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
     return n;
   }
-  // 按弧长把闭合笔迹重采样成等距点：手写速度不均时，拐角计数才不会被采样密度带偏
+  // 按弧长把闭合笔迹重采样成等距点：手写速度不均时，轮廓误差不受采样密度影响
   function resampleClosed(pts, count) {
     const loop = pts.concat([pts[0]]);
     const cum = [0];
@@ -565,9 +565,9 @@ const Anno = window.Anno = (() => {
     }
     if (total <= 0) return [pts[0]];
     const out = [];
+    let i = 1;
     for (let k = 0; k < count; k++) {
       const target = total * k / count;
-      let i = 1;
       while (i < cum.length - 1 && cum[i] < target) i++;
       const t = (target - cum[i - 1]) / Math.max(1e-6, cum[i] - cum[i - 1]);
       out.push({
@@ -577,28 +577,6 @@ const Anno = window.Anno = (() => {
     }
     return out;
   }
-  // 数「明显拐弯」的地方：圆几乎数不到，三角 3 个，矩形 4 个
-  function cornerCount(points) {
-    const n = points.length, win = Math.max(2, Math.round(n / 16));
-    const turns = [];
-    for (let i = 0; i < n; i++) {
-      const a = points[(i - win + n) % n], b = points[i], c = points[(i + win) % n];
-      const a1 = Math.atan2(b.y - a.y, b.x - a.x), a2 = Math.atan2(c.y - b.y, c.x - b.x);
-      let d = a2 - a1;
-      while (d > Math.PI) d -= 2 * Math.PI;
-      while (d < -Math.PI) d += 2 * Math.PI;
-      turns.push(Math.abs(d));
-    }
-    const used = new Array(n).fill(false);
-    let count = 0;
-    for (const [v, i] of turns.map((v, i) => [v, i]).sort((x, y) => y[0] - x[0])) {
-      if (v < 0.7) break;                 // 约 40°，滤掉手抖
-      if (used[i]) continue;
-      count++;
-      for (let k = -win; k <= win; k++) used[(i + k + n) % n] = true;
-    }
-    return count;
-  }
   function geomShape(sh, tool, a, b) {
     const o = { tool, color: sh.color, width: sh.width, a, b };
     if (sh.comment) o.comment = sh.comment;
@@ -607,32 +585,44 @@ const Anno = window.Anno = (() => {
   function recognizeStroke(sh) {
     const pts = sh.pts || [];
     const keepPen = () => Object.assign({}, sh, { tool: 'pen' });
-    if (pts.length < 6) return keepPen();
+    if (pts.length < 2) return keepPen();
     const box = bboxOf(pts);
     const w = box.maxx - box.minx, h = box.maxy - box.miny;
     const diag = Math.hypot(w, h), len = pathLen(pts);
     if (diag < 18 || len < 20) return keepPen();
     const first = pts[0], last = pts[pts.length - 1];
-    const closed = Math.hypot(last.x - first.x, last.y - first.y) < diag * 0.30 && len > diag * 1.8;
+    const closed = Math.hypot(last.x - first.x, last.y - first.y) < diag * 0.22 && len > diag * 1.8;
     if (!closed) {
       // 开放笔迹：只认「基本是直的」，其余保留手绘
       let dev = 0;
       for (const q of pts) dev = Math.max(dev, distToSeg(q, first, last));
-      if (dev / Math.max(1, len) < 0.05) {
+      if (len < diag * 1.18 && dev < diag * 0.05) {
         return geomShape(sh, 'line', { x: first.x, y: first.y }, { x: last.x, y: last.y });
       }
       return keepPen();
     }
-    const corners = cornerCount(resampleClosed(pts, 48));
+    if (pts.length < 4 || Math.min(w, h) < 5 || len > 4 * diag) return keepPen();
+    // 在单位框里比较轮廓，长椭圆不会被撑成圆，斜方形也不会被拉成矩形。
+    const samples = resampleClosed(pts.map(p => ({
+      x: (p.x - box.minx) / w, y: (p.y - box.miny) / h,
+    })), 64);
     const a = { x: box.minx, y: box.miny }, b = { x: box.maxx, y: box.maxy };
-    if (corners <= 2) {
-      // 闭合又没尖角 → 圆。以较长边为直径，落在笔画的重心附近
-      const cx = (box.minx + box.maxx) / 2, cy = (box.miny + box.maxy) / 2;
-      const r = Math.max(w, h) / 2;
-      return geomShape(sh, 'ellipse', { x: cx - r, y: cy - r }, { x: cx + r, y: cy + r });
+    const tri = trianglePoints({ a: { x: 0, y: 0 }, b: { x: 1, y: 1 } });
+    const errors = { ellipse: [], rect: [], triangle: [] };
+    for (const p of samples) {
+      const { x, y } = p;
+      errors.ellipse.push(Math.abs(Math.hypot(x - .5, y - .5) - .5));
+      errors.rect.push(Math.min(x, y, 1 - x, 1 - y));
+      errors.triangle.push(Math.min(1 - y, distToSeg(p, tri[0], tri[1]), distToSeg(p, tri[0], tri[2])));
     }
-    if (corners === 3) return geomShape(sh, 'triangle', a, b);
-    if (corners === 4 || corners === 5) return geomShape(sh, 'rect', a, b);
+    const scores = Object.entries(errors).map(([tool, values]) => ({
+      tool, rms: Math.sqrt(values.reduce((sum, v) => sum + v * v, 0) / values.length),
+      peak: Math.max(...values),
+    })).sort((x, y) => x.rms - y.rms);
+    const best = scores[0];
+    if (best.rms < .055 && best.peak < .14 && best.rms < .84 * scores[1].rms) {
+      return geomShape(sh, best.tool, a, b);
+    }
     return keepPen();
   }
 
@@ -640,8 +630,6 @@ const Anno = window.Anno = (() => {
     let out = sh;
     if (sh.tool === 'smart') {
       out = recognizeStroke(sh);
-      const said = { line: '已拉直为直线', ellipse: '已吸附为标准圆', rect: '已吸附为矩形', triangle: '已吸附为三角形' };
-      if (said[out.tool] && App.toast) App.toast(said[out.tool], 1800);
     }
     if (out.pts) {
       // 误点判定：没有实际拖动的落点（包围盒极小）不生成标注，避免留下小圆点污迹
@@ -653,7 +641,7 @@ const Anno = window.Anno = (() => {
     }
     out.id = newAnnoId();      // v8：稳定 id 在形状落地时就定下来
     shapesOf(n).push(out);
-    undoStack.push({ type: 'add', n, shape: out });
+    record({ type: 'add', n, shape: out });
   }
 
   // ---- 橡皮：局部擦除（默认） / 整条删除（按住 Alt） ----
@@ -680,7 +668,7 @@ const Anno = window.Anno = (() => {
 
   function pushEraseStep(step) {
     if (eraserGesture) eraserGesture.steps.push(step);
-    else undoStack.push(step);
+    else record(step);
   }
 
   /*
@@ -751,8 +739,8 @@ const Anno = window.Anno = (() => {
     const g = eraserGesture;
     eraserGesture = null;
     if (!g || !g.steps.length) return;
-    if (g.steps.length === 1) undoStack.push(g.steps[0]);
-    else undoStack.push({ type: 'compound', n: g.n, steps: g.steps });
+    if (g.steps.length === 1) record(g.steps[0]);
+    else record({ type: 'compound', n: g.n, steps: g.steps });
   }
 
   const lerpPt = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
@@ -954,7 +942,7 @@ const Anno = window.Anno = (() => {
         if (v && v !== sh.text) {
           const before = sh.text;
           sh.text = v;
-          undoStack.push({ type: 'edit', n, shape: sh, before });
+          record({ type: 'edit', n, shape: sh, before: { text: before }, after: { text: v } });
           renderPage(n);
           notify();
         }
@@ -964,7 +952,7 @@ const Anno = window.Anno = (() => {
         const sh = { id: newAnnoId(), tool: kind, color: state.color, width: 0, size: state.textHeight,
           at: { x: +ed.dataset.ux, y: +ed.dataset.uy }, text: v };
         shapesOf(n).push(sh);
-        undoStack.push({ type: 'add', n, shape: sh });
+        record({ type: 'add', n, shape: sh });
         renderPage(n);
         notify();
       }
@@ -983,56 +971,61 @@ const Anno = window.Anno = (() => {
   // 撤销栈是模块级状态。切换文档 / 关闭标签时必须清空：
   // 否则上一份文档的 undo 操作会被作用到新文档上
   // （clear 类操作会把上一份文档的形状整批写进新文档，并被自动保存到新文档的标注文件）。
-  function reset() {
-    undoStack.length = 0;
-    eraserGesture = null;
+  const redoStack = [];
+  function syncHistory() {
+    for (const [id, stack] of [['btn-undo', undoStack], ['btn-redo', redoStack]]) {
+      const button = document.getElementById(id);
+      if (button) button.disabled = !stack.length;
+    }
   }
-  function undo() {
-    const op = undoStack.pop();
-    if (!op) { App.toast('没有可撤销的标注'); return; }
-    const arr = shapesOf(op.n);
-    if (op.type === 'add') {
-      const i = arr.indexOf(op.shape); if (i >= 0) arr.splice(i, 1);
-    } else if (op.type === 'del') {
-      // 放回原来的位置：擦掉中间一条再撤销，不该把它挪到末尾
-      arr.splice(Math.min(op.index == null ? arr.length : op.index, arr.length), 0, op.shape);
+  function record(op) {
+    redoStack.length = 0;
+    undoStack.push(op);
+    syncHistory();
+  }
+  function reset() {
+    undoStack.length = redoStack.length = 0;
+    eraserGesture = null;
+    syncHistory();
+  }
+
+  function replay(arr, op, forward) {
+    if (op.type === 'compound') {
+      // 碎片可能在同一手势里再次被擦掉，撤销必须逆序。
+      for (const step of forward ? op.steps : op.steps.slice().reverse()) replay(arr, step, forward);
     } else if (op.type === 'edit') {
-      // 改写便签/文字：撤销回原来的内容
-      op.shape.text = op.before;
-    } else if (op.type === 'erase') {
-      // 局部擦除：先把擦出来的碎片摘掉，再把原形状放回它原来的位置
-      for (const piece of (op.after || [])) {
-        const i = arr.indexOf(piece);
+      Object.assign(op.shape, forward ? op.after : op.before);
+    } else if (op.type === 'clear') {
+      App.state.annos.set(op.n, forward ? [] : op.shapes.slice());
+    } else {
+      const before = op.type === 'add' ? [] : [op.type === 'erase' ? op.before : op.shape];
+      const after = op.type === 'add' ? [op.shape] : op.type === 'erase' ? op.after : [];
+      for (const shape of forward ? before : after) {
+        const i = arr.indexOf(shape);
         if (i >= 0) arr.splice(i, 1);
       }
-      arr.splice(Math.min(op.index, arr.length), 0, op.before);
-    } else if (op.type === 'compound') {
-      // 逐步倒放（后发生的先撤），这样中途产生的碎片 / 索引都能对上
-      for (let i = op.steps.length - 1; i >= 0; i--) {
-        const st = op.steps[i];
-        if (st.type === 'erase') {
-          for (const piece of (st.after || [])) {
-            const k = arr.indexOf(piece);
-            if (k >= 0) arr.splice(k, 1);
-          }
-          arr.splice(Math.min(st.index, arr.length), 0, st.before);
-        } else if (st.type === 'del') {
-          arr.splice(Math.min(st.index == null ? arr.length : st.index, arr.length), 0, st.shape);
-        }
-      }
-    } else if (op.type === 'clear') {
-      App.state.annos.set(op.n, op.shapes.slice());
+      arr.splice(op.index ?? arr.length, 0, ...(forward ? after : before));
     }
+  }
+  function stepHistory(from, to, forward) {
+    if (eraserGesture) return;
+    const op = from.pop();
+    if (!op) return;
+    replay(shapesOf(op.n), op, forward);
+    to.push(op);
+    syncHistory();
     renderPage(op.n);
     notify();
   }
+  function undo() { stepHistory(undoStack, redoStack, false); }
+  function redo() { stepHistory(redoStack, undoStack, true); }
 
   function clearPage() {
     const n = App.state.currentPage;
     const old = shapesOf(n).slice();
     if (!old.length) { App.toast('本页没有标注'); return; }
     App.state.annos.set(n, []);
-    undoStack.push({ type: 'clear', n, shapes: old });
+    record({ type: 'clear', n, shapes: old });
     renderPage(n);
     notify();
   }
@@ -1053,14 +1046,24 @@ const Anno = window.Anno = (() => {
     if (!sh) return null;
     if (!sh.id) sh.id = newAnnoId();
     shapesOf(n).push(sh);
-    if (!opts || opts.undo !== false) undoStack.push({ type: 'add', n, shape: sh });
+    if (!opts || opts.undo !== false) record({ type: 'add', n, shape: sh });
     renderPage(n);
     notify();
     return sh;
   }
+  function removeShape(n, index) {
+    const arr = shapesOf(n);
+    if (!arr[index]) return;
+    const [shape] = arr.splice(index, 1);
+    record({ type: 'del', n, index, shape });
+    renderPage(n);
+    notify();
+  }
   function updateShape(n, idx, patch) {
     const arr = shapesOf(n);
     if (!arr[idx]) return null;
+    const before = Object.fromEntries(Object.keys(patch || {}).map(k => [k, arr[idx][k]]));
+    record({ type: 'edit', n, shape: arr[idx], before, after: { ...patch } });
     Object.assign(arr[idx], patch || {});
     renderPage(n);
     notify();
@@ -1114,6 +1117,8 @@ const Anno = window.Anno = (() => {
     buildSwatches();
     syncColor();
     document.getElementById('note-width').addEventListener('change', (e) => { state.width = parseFloat(e.target.value) || 3; });
+    syncHistory();
+    document.getElementById('btn-redo').addEventListener('click', redo);
     document.getElementById('btn-undo').addEventListener('click', undo);
     document.getElementById('btn-clear-page').addEventListener('click', clearPage);
     // 印章预设：点一个就切过去（保持印章工具不变，方便连着盖）
@@ -1131,7 +1136,7 @@ const Anno = window.Anno = (() => {
   }
 
   return {
-    init, attachPage, setTool, undo, clearPage, renderPage, addShape, updateShape, reset,
+    init, attachPage, setTool, undo, redo, clearPage, renderPage, addShape, removeShape, updateShape, reset,
     newAnnoId, setColor, PALETTE, recognizeStroke,
     // 导出要按「真实的三个顶点」逐点换算，不能再从包围框重建（B05）
     trianglePoints,

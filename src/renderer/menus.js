@@ -49,6 +49,15 @@ window.GroupMenus = (function () {
     pop.style.maxHeight = 'none';
     pop.style.overflowY = 'visible';
     pop.classList.remove('is-up');
+    // 库内菜单受主栏裁切，展开详情或缩窄窗口时需要向内移动。
+    const main = pop.closest('#lib-main');
+    if (main) {
+      pop.style.translate = '';
+      const bounds = main.getBoundingClientRect();
+      const rect = pop.getBoundingClientRect();
+      const dx = Math.max(bounds.left + 4 - rect.left, Math.min(0, bounds.right - 4 - rect.right));
+      if (dx) pop.style.translate = dx + 'px';
+    }
     const natural = Math.round(pop.getBoundingClientRect().height);
     const vh = window.innerHeight;
     const a = btn ? btn.getBoundingClientRect() : null;
@@ -343,7 +352,8 @@ window.GroupMenus = (function () {
       });
     });
 
-    initOverflow();
+    const remeasure = initOverflow();
+    if (remeasure) window.addEventListener('ui-font-change', () => remeasure(true));
   }
 
   return { init, bind, reveal, open, close, closeAll, set };

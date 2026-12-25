@@ -585,10 +585,14 @@ function readingProgress() {
     const titleMid = midOf(card && card.querySelector('.lctitle'));
     push('B06 标题与操作区在同一行', Math.abs(midOf(card && card.querySelector('.lcbar')) - titleMid) <= 2,
       'titleMid=' + titleMid + ' barMid=' + midOf(card && card.querySelector('.lcbar')));
-    push('B06 收藏集列仍在第一行', Math.abs(midOf(card && card.querySelector('.lccolls')) - titleMid) <= 2,
-      'titleMid=' + titleMid + ' collsMid=' + midOf(card && card.querySelector('.lccolls')));
-    push('B06 已读与未读行高一致', !!unread && Math.abs(card.getBoundingClientRect().height - unread.getBoundingClientRect().height) <= 1,
-      'read=' + (card && card.getBoundingClientRect().height) + ' unread=' + (unread && unread.getBoundingClientRect().height));
+    // 舒适列表隐藏收藏集列（紧凑表格才显示列头），进度条只增加 2px 底边高度
+    const collsEl = card && card.querySelector('.lccolls');
+    push('B06 舒适列表隐藏收藏集列', !!collsEl && getComputedStyle(collsEl).display === 'none',
+      'display=' + (collsEl && getComputedStyle(collsEl).display));
+    const readH = card && card.getBoundingClientRect().height;
+    const unreadH = unread && unread.getBoundingClientRect().height;
+    push('B06 进度条不挤压卡片行高', !!unread && readH >= unreadH && readH - unreadH <= 4,
+      'read=' + readH + ' unread=' + unreadH);
     const barBox = card && card.querySelector('.lc-readbar').getBoundingClientRect();
     const cardBox = card && card.getBoundingClientRect();
     push('B06 进度条贴在卡片底边', !!barBox && !!cardBox && barBox.bottom <= cardBox.bottom + 1 && barBox.top > cardBox.top + cardBox.height / 2,

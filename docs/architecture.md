@@ -21,7 +21,7 @@ Trove 使用 Electron 45、PDF.js 6 和原生 JavaScript。文献库、批注和
 | 智能跳转与统计 | `smartjump.js`（引用标记/条目匹配纯逻辑）、`libstats.js`（库统计纯逻辑）、`feedparse.js`（RSS/Atom 解析纯逻辑）、`readingstats.js`（阅读时长纯逻辑） |
 | preload | `preload.js` 经 contextBridge 暴露 `window.pdfBridge` |
 | 阅读界面 | `renderer/renderer.js` 管 PDF/富文档、标签、页码、搜索、缩放、视图旋转、分屏参考视图、双页对开、智能跳转、翻译对照、朗读、会话与导出；`renderer/math.js`（TroveMath）负责笔记公式 KaTeX 增强 |
-| 文献库界面 | `renderer/library-ui.js` 管列表、详情、批量操作、设置及独立笔记编辑器 |
+| 文献库界面 | `renderer/library-ui.js` 管舒适列表 / 紧凑表格、详情、批量操作、设置及独立笔记编辑器 |
 | 使用指南 | `renderer/help.js` 管目录 / 正文 / 搜索 / 「在界面定位」/ 直达功能；`help-content.js` 是纯数据（UMD，Node 里也能 require），`scripts/check-help.js` 拿它和 `index.html` 对账 |
 | 标注与图片 | `annotations.js`、`native-annos.js`、`selection.js`、`pdfimages.js`、`lightbox.js` |
 
@@ -91,6 +91,8 @@ PDF 标注使用 scale=1 的页面坐标，左上原点、y 向下，SVG viewBox
 主进程只做三件事：把到期列表算好（`recall-state`，顺带 prune）、写回评分、整份导入导出。标注正文不重复读盘——渲染层已经把 `anno-list` 的结果放在内存里，面板按 id 拼接。备份 payload 增加 `recall` 段，恢复时整份替换：复习进度是状态而不是条目，合并两份只会得到互相矛盾的到期时间；老备份没有这个字段时不动现有进度。
 
 库写操作支持最多 20 步撤销/重做；连续笔记编辑不加入库快照栈。删除只改索引，不删除原始文档。读取旧版库时先备份再迁移，损坏文件留证后回退。
+
+标注层的撤销 / 重做独立于库快照栈：`annotations.js` 用 `undoStack` / `redoStack` 记录差量操作（新增、删除、编辑、复合擦除），任何新操作清空重做栈；`reset()` 在切换文档或关闭标签时同时清两栈，避免跨文档误作用。界面字号由 `settings.js` 的 `uiFontSize`（14 / 16 / 18）驱动，写入 CSS 变量 `--ui-font`，并派发 `ui-font-change` 让分组菜单与模式切换高亮块重新测量；PDF 缩放不受影响。
 
 ## 保存、迁移与恢复
 
@@ -330,7 +332,7 @@ Markdown 图片的解析**必须三处共用**：渲染（`Md.render`）、拖�
 
 统一查询解析由 query.js 负责。主进程合并全文、标注和笔记，执行字段上下文过滤、去重和评分，返回 total/counts/offset/limit。默认每页 120，最多 500。饱和首页会保留各来源最佳结果，用固定置换避免分页丢失或重复。
 
-UI 首次展示 20 条，再展开和续拉；类型筛选在结果面板进行。库列表超过阈值后按 80 行分块挂载，选择按 key 维护。
+UI 首次展示 20 条，再展开和续拉；类型筛选在结果面板进行。库列表超过阈值后按 80 行分块挂载，选择按 key 维护。列表有舒适列表（`data-layout="list"`）与紧凑表格两种视图，视图选择随设置保存；舒适列表隐藏收藏集列，紧凑表格显示列头并支持点列头排序。筛选变化时把 `selectedKeys` 中不在当前可见结果里的 key 剔除，保证全选与批量删除只作用于当前结果，不会误伤被隐藏的条目。
 
 索引的读写与检索**跑在一个 worker 线程里**（`search-worker.js`，协议是 `{ id, cmd, args }` → `{ id, ok, result }`），主进程只做转发与广播（`search-service.js`）。原因很实际：`fulltext.search()` 是同步的，要 `readdir` 整个索引目录、逐份 `JSON.parse`、逐页正则；库一大这段就把主进程的事件循环按住，输入和滚动一起变钝。搬进 worker 后主进程只在等结果时挂起一个 Promise。实测 400 份索引下，查询期间另一个 IPC 的最大往返从 176 ms 降到 2 ms（`test-search-worker` 里有这条对照）。索引文件也只由 worker 读写，主进程不再挂那 32 MB 的条目缓存。
 

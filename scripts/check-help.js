@@ -51,7 +51,7 @@ const CONTROLS = {
 
   // 标注（第二排工具全部平铺：形状与印章现在也是常驻按钮，不再有「更多」）
   'note-color': 'draw-tools', 'note-width': 'draw-tools',
-  'btn-undo': 'edit-anno', 'btn-clear-page': 'edit-anno',
+  'btn-undo': 'edit-anno', 'btn-redo': 'edit-anno', 'btn-clear-page': 'edit-anno',
   'btn-archive': 'anno-export', 'btn-save': 'anno-export',
   'text-editor': 'text-note', 'sel-color': 'anno-select',
   'comment-text': 'comments', 'comment-save': 'comments', 'comment-cancel': 'comments', 'comment-x': 'comments',
@@ -80,7 +80,7 @@ const CONTROLS = {
   'lib-import': 'lib-add', 'lib-empty-trash': 'trash',
   'lib-feeds': 'feeds', 'lib-recall': 'recall', 'lib-stats': 'lib-stats',
   'lib-settings': 'settings', 'settings-close': 'settings', 'set-save': 'settings',
-  'set-theme': 'settings', 'set-sort': 'lib-list', 'set-view-mode': 'settings',
+  'set-theme': 'settings', 'set-ui-font': 'settings', 'set-sort': 'lib-list', 'set-view-mode': 'settings',
   'set-auto-index': 'settings', 'set-restore-tabs': 'read-tabs', 'set-close-behavior': 'read-tabs', 'set-split-view': 'settings',
   'set-invert-pages': 'focus-mode', 'set-fetch-email': 'meta', 'set-citekey': 'citekey',
   'set-fetch-proxy': 'fetch-pdf', 'set-fetch-openurl': 'fetch-pdf',

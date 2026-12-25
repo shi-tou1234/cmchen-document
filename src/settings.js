@@ -24,6 +24,7 @@ const DEFAULTS = {
   fetchProxy: '',        // v1.6：机构代理前缀（https://proxy/login?url=）或域名后缀（doi-org.proxy.edu）
   fetchOpenurl: '',      // v1.6：链接解析器基址（SFX / Alma / 360Link），抓不到时作为最后一站
   citeKeyTemplate: '',   // v35：引用键模板；空 = 用 Cite 的默认模板（与旧算法等价）
+  uiFontSize: 14,
   noteHeadingScale: 1,   // v1.6：笔记标题字号倍率（0.8–1.6），配合 noteHeadingWeight 用
   noteHeadingWeight: 'bold', // v1.6：笔记标题字重 normal | bold
   recallAutolink: true,  // v1.6：笔记正文里出现回顾卡片标题时自动变成链接
@@ -89,6 +90,7 @@ function sanitize(raw) {
     const p = src.fetchOpenurl.trim().slice(0, 300);
     out.fetchOpenurl = /^https?:\/\/[^\s]+$/i.test(p) ? p : '';
   }
+  if ([14, 16, 18].includes(src.uiFontSize)) out.uiFontSize = src.uiFontSize;
   if (src.noteHeadingScale !== undefined) {
     const n = Number(src.noteHeadingScale);
     out.noteHeadingScale = Number.isFinite(n) ? Math.min(1.6, Math.max(0.8, n)) : 1;

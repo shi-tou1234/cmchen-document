@@ -3139,12 +3139,7 @@ function editAnnoComment(page, idx) {
   }, { title: '编辑高亮评论', quote: sh.text || '' });
 }
 function deleteAnno(page, idx) {
-  const shapes = App.state.annos.get(page);
-  if (!shapes || !shapes[idx]) return;
-  shapes.splice(idx, 1);
-  Anno.renderPage(page);
-  refreshAnnoPane();
-  App.notifyAnnoChanged();
+  Anno.removeShape(page, idx);
 }
 
 // 「导出批注为笔记」的纯文本内容：按页排列，供导出与回归断言共用
@@ -7096,6 +7091,12 @@ function bind() {
   document.addEventListener('keydown', (e) => {
     const tag = (e.target && e.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && /^[zy]$/i.test(e.key)) {
+      if (e.defaultPrevented || window.LibraryUI?.isOpen() || App.state.mode === 'rich' || e.target?.isContentEditable) return;
+      if (e.shiftKey || e.key.toLowerCase() === 'y') Anno.redo();
+      else Anno.undo();
+      e.preventDefault(); return;
+    }
     // 焦点在按钮/链接上时，别抢它的键盘语义：
     // 早先只排除了输入类元素，按钮上按空格会翻页，还顺手 preventDefault 掉按钮的原生激活。
     if (e.target && e.target.closest && e.target.closest('button, a, [role="button"], [contenteditable="true"]')) return;
@@ -7109,10 +7110,6 @@ function bind() {
         e.preventDefault();
         return;
       }
-    }
-    if (e.ctrlKey && (e.key === 'z' || e.key === 'Z')) {
-      if (App.state.mode === 'rich') return;
-      Anno.undo(); e.preventDefault(); return;
     }
     if (e.ctrlKey && (e.key === 's' || e.key === 'S')) { doSave(); e.preventDefault(); return; }
     // 命令面板：Ctrl+K（也认 Ctrl+Shift+P，跟编辑器习惯一致）
@@ -7697,6 +7694,7 @@ function cmdCommands() {
     { id: 'tool-triangle', label: '工具：三角形', keys: 'D', group: '标注', run: () => Anno.setTool('triangle'), need: hasPdf },
     { id: 'tool-smart', label: '工具：一笔成型（手绘自动变标准图形）', keys: 'S', group: '标注', run: () => Anno.setTool('smart'), need: hasPdf },
     { id: 'undo', label: '撤销', keys: 'Ctrl+Z', group: '标注', run: () => Anno.undo(), need: hasPdf },
+    { id: 'redo', label: '重做', keys: 'Ctrl+Y', group: '标注', run: () => Anno.redo(), need: hasPdf },
     { id: 'clear', label: '清除本页标注', keys: '', group: '标注', run: () => { if ($('btn-clear-page')) $('btn-clear-page').click(); }, need: hasPdf },
     { id: 'bookmark', label: '本页加 / 删书签', keys: 'B', group: '标注', run: () => { if (typeof bookmarkToggle === 'function') bookmarkToggle(App.state.currentPage); }, need: hasPdf },
 

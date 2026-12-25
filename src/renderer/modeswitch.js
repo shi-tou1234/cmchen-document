@@ -17,6 +17,7 @@ window.ModeSwitch = (function () {
 
   // 当前到底在哪个视图：直接看覆盖层的显隐，不另外存状态（不会和界面脱节）
   function currentView() {
+    if (window.LibraryUI?.isOpen) return window.LibraryUI.isOpen() ? 'library' : 'read';
     const lib = document.getElementById('library');
     return lib && !lib.hidden ? 'library' : 'read';
   }
@@ -35,7 +36,6 @@ window.ModeSwitch = (function () {
         const next = tab.dataset.mode;
         if (!next || next === currentView()) return;
         apply(next);     // 立刻切，不等动画
-        set(next);       // 高亮块在切过去之后滑到新位置
       });
     });
     // 初始位置按各控件自己的 active 类摆（HTML 里已经写好初始态）
@@ -49,7 +49,9 @@ window.ModeSwitch = (function () {
       }
       move(rec, true);
     });
-    window.addEventListener('resize', () => boxes.forEach((b) => move(b, true)));
+    const align = () => boxes.forEach(b => move(b, true));
+    window.addEventListener('resize', align);
+    window.addEventListener('ui-font-change', align);
   }
 
   // 真正切视图：库界面开 / 关
