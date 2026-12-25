@@ -8,7 +8,7 @@ const scriptDir = __dirname;
 const root = path.join(scriptDir, '..');
 const direct = new Set(['test-pen.js', 'test-real-input.js', 'test-lazy-render.js', 'test-textlayer-select.js']);
 const core = [
-  'test-reading.js', 'test-retrieval.js', 'test-research-notes.js',
+  'test-reading.js', 'test-retrieval.js', 'test-search-queue.js', 'test-research-notes.js',
   'test-pdf-cmap.js', 'test-pdf-ocr.js', 'test-textlayer-select.js',
   'test-reader-rotate-split.js', 'test-native-annos.js', 'test-export-highlight.js',
   'test-backup-restore.js', 'test-bridge-contract.js',

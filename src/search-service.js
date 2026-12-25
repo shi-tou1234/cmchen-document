@@ -151,7 +151,7 @@ function stop() {
   // 换数据目录 / 退出时都要作废旧任务：queue 里排着的路径属于旧目录，
   // 防抖计时器一响就会把它们交给新 worker，写进新目录的索引里（第四轮审核 R4-05）。
   gen++;
-  if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
+  if (drainTimer) { clearTimeout(drainTimer); drainTimer = null; }
   queue.clear();
   const w = worker;
   worker = null;
@@ -224,8 +224,8 @@ const indexOne = (item, opts) => call('indexOne', [item, opts], 0);
 const indexAll = (items, opts) => call('indexAll', [items, opts], 0);
 function clear() {
   gen++;
-  clearTimeout(debounceTimer);
-  debounceTimer = null;
+  clearTimeout(drainTimer);
+  drainTimer = null;
   queue.clear();
   return call('clear', [], 0);
 }
@@ -236,7 +236,7 @@ const moveIndex = (from, to) => call('moveIndex', [from, to], 0).catch(() => ({ 
 // 同一个路径只排一次；短时间内的连续变更（导入后立刻抓 PDF、批量导入）合并成一批。
 let queue = new Map();     // absPath -> { force }
 let draining = false;
-let debounceTimer = null;
+let drainTimer = null;
 let batch = null;
 // 数据目录代际：restart / stop 之后 +1。旧代际排队的任务与正在跑的批次一律作废，
 // 否则旧目录的路径会被写进新目录的索引（R4-05）。
@@ -255,9 +255,18 @@ function scheduleIndex(item, opts) {
   if (!p) return false;
   const prev = queue.get(p);
   queue.set(p, { force: !!(opts && opts.force) || !!(prev && prev.force) });
-  clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(drain, 500);
+  scheduleDrain(500);
   return true;
+}
+
+// 从首个任务开始计时，持续导入时后来的文件不再无限推迟整批索引。
+// 执行中的同代批次会自行取走新任务，跨代任务由 finally 交接。
+function scheduleDrain(delay) {
+  if (draining || drainTimer !== null) return;
+  drainTimer = setTimeout(() => {
+    drainTimer = null;
+    void drain();
+  }, delay);
 }
 
 function pendingCount() { return queue.size + (draining ? 1 : 0); }
@@ -297,9 +306,8 @@ async function drain() {
     if (myGen === gen && (b.done || b.failed || b.skipped)) {
       emitter.emit('idle', Object.assign({ ms: Date.now() - b.startedAt }, b));
     }
-    // 换目录正好撞上批次收尾：新目录的任务已经进了 queue，但它的防抖计时器可能
-    // 在 draining 为 true 时被我挡回去了，这里补一次交接。
-    if (myGen !== gen && queue.size) setTimeout(drain, 0);
+    // 旧批次运行时进入新目录的任务需要单独唤醒。
+    if (myGen !== gen && queue.size) scheduleDrain(0);
   }
 }
 
